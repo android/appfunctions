@@ -46,10 +46,14 @@ data class AppFunctionInfo(
 /**
  * UI state for the App Functions settings screen.
  *
- * @property functions The list of available app functions and their current status.
+ * @property functions All available app functions.
+ * @property baselineFunctions Low-risk baseline app functions.
+ * @property advancedFunctions High-sensitivity advanced app functions.
  */
 data class AppFunctionsUiState(
     val functions: List<AppFunctionInfo> = emptyList(),
+    val baselineFunctions: List<AppFunctionInfo> = emptyList(),
+    val advancedFunctions: List<AppFunctionInfo> = emptyList(),
 )
 
 /**
@@ -63,8 +67,8 @@ class AppFunctionsViewModel
     @Inject
     constructor(
         application: Application,
+        private val appFunctionManager: AppFunctionManager?,
     ) : AndroidViewModel(application) {
-        private val appFunctionManager = AppFunctionManager.getInstance(application)
 
         val uiState: StateFlow<AppFunctionsUiState> =
             appFunctionManager
@@ -99,7 +103,17 @@ class AppFunctionsViewModel
                         )
                     }.sortedBy { it.id }
 
-            return AppFunctionsUiState(functions = functionInfos)
+            val (advanced, baseline) =
+                functionInfos.partition { info ->
+                    val shortName = info.id.substringAfterLast("#").substringAfterLast(".")
+                    shortName in HIGH_SENSITIVITY_KEYWORDS
+                }
+
+            return AppFunctionsUiState(
+                functions = functionInfos,
+                baselineFunctions = baseline,
+                advancedFunctions = advanced,
+            )
         }
 
         /**
@@ -119,7 +133,24 @@ class AppFunctionsViewModel
                     } else {
                         AppFunctionManager.APP_FUNCTION_STATE_DISABLED
                     }
-                appFunctionManager?.setAppFunctionEnabled(id, newState)
+                val packageName = getApplication<Application>().packageName
+                val functions =
+                    appFunctionManager?.searchAppFunctions(
+                        AppFunctionSearchSpec(packageNames = setOf(packageName)),
+                    ).orEmpty()
+                val targetName = functions.find { it.id == id }?.name ?: id
+                appFunctionManager?.setAppFunctionEnabled(targetName.toString(), newState)
             }
+        }
+
+        companion object {
+            /** High-sensitivity keywords guarded by "Advanced AI Agent Features". */
+            val HIGH_SENSITIVITY_KEYWORDS =
+                setOf(
+                    "sendMessage",
+                    "makeCall",
+                    "updateChatWallpaper",
+                    "deleteMessage",
+                )
         }
     }

@@ -35,9 +35,7 @@ import com.example.chatapp.data.RecipientsRepository
 import com.example.chatapp.data.WallpaperRepository
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import javax.inject.Inject
@@ -73,43 +71,42 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
         query: String,
         @AppFunctionStringValueConstraint(enumValues = ["INDIVIDUAL", "GROUP", "ANY"])
         contactType: String,
-    ): List<ContactSearchResult> =
-        withContext(Dispatchers.IO) {
-            if (query.isBlank()) {
-                throw AppFunctionInvalidArgumentException("Query cannot be empty")
-            }
-            val recipients =
-                when (contactType) {
-                    "INDIVIDUAL" -> {
-                        recipientsRepository.searchRecipients(query, 3)
-                    }
-                    "GROUP" -> {
-                        recipientsRepository.searchGroups(query, 3).map {
-                            ContactSearchResult(
-                                contactDisplayName = it.name,
-                                contactType = "GROUP",
-                                endpointValue = it.id,
-                                endpointDisplayName = it.name,
-                            )
-                        }
-                    }
-                    "ANY" -> {
-                        recipientsRepository.searchAny(query, maxCount = 3)
-                    }
-                    else -> {
-                        throw AppFunctionInvalidArgumentException(
-                            "Invalid contactType: $contactType. Must be INDIVIDUAL, GROUP, or ANY.",
+    ): List<ContactSearchResult> {
+        if (query.isBlank()) {
+            throw AppFunctionInvalidArgumentException("Query cannot be empty")
+        }
+        val recipients =
+            when (contactType) {
+                "INDIVIDUAL" -> {
+                    recipientsRepository.searchRecipients(query, 3)
+                }
+                "GROUP" -> {
+                    recipientsRepository.searchGroups(query, 3).map {
+                        ContactSearchResult(
+                            contactDisplayName = it.name,
+                            contactType = "GROUP",
+                            endpointValue = it.id,
+                            endpointDisplayName = it.name,
                         )
                     }
                 }
-
-            if (recipients.isEmpty()) {
-                throw AppFunctionInvalidArgumentException(
-                    "$contactType with name $query not found. Ask the user to clarify the name",
-                )
+                "ANY" -> {
+                    recipientsRepository.searchAny(query, maxCount = 3)
+                }
+                else -> {
+                    throw AppFunctionInvalidArgumentException(
+                        "Invalid contactType: $contactType. Must be INDIVIDUAL, GROUP, or ANY.",
+                    )
+                }
             }
-            recipients
+
+        if (recipients.isEmpty()) {
+            throw AppFunctionInvalidArgumentException(
+                "$contactType with name $query not found. Ask the user to clarify the name",
+            )
         }
+        return recipients
+    }
 
     /**
      * Fetch details for sending a message before execution.
@@ -127,70 +124,69 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
         endpointValue: String,
         messageBody: String,
         imageUris: List<Uri>? = null,
-    ): ConfirmationPreview =
-        withContext(Dispatchers.IO) {
-            if (messageBody.isBlank()) {
-                throw AppFunctionInvalidArgumentException("Message body cannot be empty")
-            }
-            val displayName =
-                recipientsRepository.getRecipientById(endpointValue)?.name
-                    ?: recipientsRepository.getGroupById(endpointValue)?.name
-                    ?: throw AppFunctionElementNotFoundException(
-                        "No contact or group found for endpointValue: $endpointValue",
-                    )
-
-            val surfaceId = "surface_$endpointValue"
-            val catalogId =
-                "https://developers.google.com/connected-apps/a2ui/v0_9/comms_catalog_preview.json"
-
-            val createSurface =
-                JSONObject().apply {
-                    put("version", "v0.9")
-                    put(
-                        "createSurface",
-                        JSONObject().apply {
-                            put("surfaceId", surfaceId)
-                            put("catalogId", catalogId)
-                        },
-                    )
-                }
-
-            val confirmationComponent =
-                JSONObject().apply {
-                    put("component", "MessageConfirmationComponent")
-                    put("id", "root")
-                    put("contactDisplayName", displayName)
-                    put("endpointDisplayName", "ChatApp")
-                    put("messageBody", messageBody)
-                    put("editMessageUri", buildEditMessageUri(endpointValue, messageBody))
-                }
-
-            val updateComponents =
-                JSONObject().apply {
-                    put("version", "v0.9")
-                    put(
-                        "updateComponents",
-                        JSONObject().apply {
-                            put("surfaceId", surfaceId)
-                            put("components", JSONArray().put(confirmationComponent).toString())
-                        },
-                    )
-                }
-
-            val a2uiJsonPayload =
-                JSONArray().apply {
-                    put(createSurface)
-                    put(updateComponents)
-                }.toString()
-
-            val a2uiResource =
-                AppFunctionTextResource(
-                    mimeType = "application/a2ui+json",
-                    content = a2uiJsonPayload,
+    ): ConfirmationPreview {
+        if (messageBody.isBlank()) {
+            throw AppFunctionInvalidArgumentException("Message body cannot be empty")
+        }
+        val displayName =
+            recipientsRepository.getRecipientById(endpointValue)?.name
+                ?: recipientsRepository.getGroupById(endpointValue)?.name
+                ?: throw AppFunctionElementNotFoundException(
+                    "No contact or group found for endpointValue: $endpointValue",
                 )
 
-            ConfirmationPreview(resources = listOf(a2uiResource))
-        }
+        val surfaceId = "surface_$endpointValue"
+        val catalogId =
+            "https://developers.google.com/connected-apps/a2ui/v0_9/comms_catalog_preview.json"
+
+        val createSurface =
+            JSONObject().apply {
+                put("version", "v0.9")
+                put(
+                    "createSurface",
+                    JSONObject().apply {
+                        put("surfaceId", surfaceId)
+                        put("catalogId", catalogId)
+                    },
+                )
+            }
+
+        val confirmationComponent =
+            JSONObject().apply {
+                put("component", "MessageConfirmationComponent")
+                put("id", "root")
+                put("contactDisplayName", displayName)
+                put("endpointDisplayName", "ChatApp")
+                put("messageBody", messageBody)
+                put("editMessageUri", buildEditMessageUri(endpointValue, messageBody))
+            }
+
+        val updateComponents =
+            JSONObject().apply {
+                put("version", "v0.9")
+                put(
+                    "updateComponents",
+                    JSONObject().apply {
+                        put("surfaceId", surfaceId)
+                        put("components", JSONArray().put(confirmationComponent).toString())
+                    },
+                )
+            }
+
+        val a2uiJsonPayload =
+            JSONArray().apply {
+                put(createSurface)
+                put(updateComponents)
+            }.toString()
+
+        val a2uiResource =
+            AppFunctionTextResource(
+                mimeType = "application/a2ui+json",
+                content = a2uiJsonPayload,
+            )
+
+        return ConfirmationPreview(resources = listOf(a2uiResource))
+    }
 
     /**
      * Send a text message with optional image attachments to an individual contact or group.
@@ -203,37 +199,36 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
      * @throws AppFunctionElementNotFoundException If no contact or group matches endpointValue. If thrown, call "searchContacts" to find the correct ID.
      * @throws AppFunctionAppUnknownException If sending fails due to a repository error. If thrown, suggest the user retry later.
      */
-    @AppFunctionDeclaration(isDescribedByKDoc = true)
+    @AppFunctionDeclaration(isEnabled = false, isDescribedByKDoc = true)
     suspend fun sendMessage(
         endpointValue: String,
         messageBody: String,
         imageUris: List<Uri>? = null,
-    ): String =
-        withContext(Dispatchers.IO) {
-            if (messageBody.isBlank()) {
-                throw AppFunctionInvalidArgumentException("Message body cannot be empty")
-            }
-            val displayName =
-                recipientsRepository.getRecipientById(endpointValue)?.name
-                    ?: recipientsRepository.getGroupById(endpointValue)?.name
-                    ?: throw AppFunctionElementNotFoundException(
-                        "No contact or group found for endpointValue: $endpointValue",
-                    )
-
-            try {
-                messageRepository.send(
-                    text = messageBody,
-                    recipientIds = listOf(endpointValue),
-                    imageUris = imageUris?.map { it.toString() },
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                throw AppFunctionAppUnknownException("Failed to send message: ${e.message}")
-            }
-
-            "Message sent to: $displayName."
+    ): String {
+        if (messageBody.isBlank()) {
+            throw AppFunctionInvalidArgumentException("Message body cannot be empty")
         }
+        val displayName =
+            recipientsRepository.getRecipientById(endpointValue)?.name
+                ?: recipientsRepository.getGroupById(endpointValue)?.name
+                ?: throw AppFunctionElementNotFoundException(
+                    "No contact or group found for endpointValue: $endpointValue",
+                )
+
+        try {
+            messageRepository.send(
+                text = messageBody,
+                recipientIds = listOf(endpointValue),
+                imageUris = imageUris?.map { it.toString() },
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw AppFunctionAppUnknownException("Failed to send message: ${e.message}")
+        }
+
+        return "Message sent to: $displayName."
+    }
 
     /**
      * Initiate a voice call with an individual contact or group.
@@ -242,25 +237,24 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
      * @return A [PendingIntent] that launches the call activity in the application UI.
      * @throws AppFunctionElementNotFoundException If no recipient exists for endpointValue. If thrown, call "searchContacts" to find the correct ID.
      */
-    @AppFunctionDeclaration(isDescribedByKDoc = true)
-    suspend fun makeCall(endpointValue: String): PendingIntent =
-        withContext(Dispatchers.IO) {
-            val recipient =
-                recipientsRepository.getRecipientById(endpointValue)
-                    ?: throw AppFunctionElementNotFoundException(
-                        "No recipient exists for endpointValue: $endpointValue",
-                    )
+    @AppFunctionDeclaration(isEnabled = false, isDescribedByKDoc = true)
+    suspend fun makeCall(endpointValue: String): PendingIntent {
+        val recipient =
+            recipientsRepository.getRecipientById(endpointValue)
+                ?: throw AppFunctionElementNotFoundException(
+                    "No recipient exists for endpointValue: $endpointValue",
+                )
 
-            callManager.startCall(recipient.id)
+        callManager.startCall(recipient.id)
 
-            PendingIntent.getActivity(
-                this@BaseChatAppFunctionService,
-                0,
-                Intent().setClassName(this@BaseChatAppFunctionService, "com.example.chatapp.MainActivity")
-                    .apply { putExtra("nav_route", "call/${recipient.id}") },
-                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
-            )
-        }
+        return PendingIntent.getActivity(
+            this@BaseChatAppFunctionService,
+            0,
+            Intent().setClassName(this@BaseChatAppFunctionService, "com.example.chatapp.MainActivity")
+                .apply { putExtra("nav_route", "call/${recipient.id}") },
+            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
 
     /**
      * Updates the wallpaper image for a specific chat conversation.
@@ -268,27 +262,45 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
      * @param chatId The unique identifier for the recipient or chat group.
      * @param wallpaperUri The URI of the image file to set as the chat wallpaper.
      */
-    @AppFunctionDeclaration(isDescribedByKDoc = true)
+    @AppFunctionDeclaration(isEnabled = false, isDescribedByKDoc = true)
     suspend fun updateChatWallpaper(
         chatId: String,
         wallpaperUri: Uri,
-    ): Boolean =
-        withContext(Dispatchers.IO) {
-            val resolvedId =
-                recipientsRepository.getRecipientById(chatId)?.id
-                    ?: recipientsRepository.getGroupById(chatId)?.id
-                    ?: recipientsRepository.searchAny(chatId, maxCount = 1).firstOrNull()?.endpointValue
-                    ?: chatId
-            val inputStream =
-                try {
-                    contentResolver.openInputStream(wallpaperUri)
-                } catch (e: Exception) {
-                    throw AppFunctionInvalidArgumentException("Cannot open wallpaper stream: ${e.message}")
-                } ?: throw AppFunctionInvalidArgumentException("Cannot open wallpaper stream")
-            inputStream.use { stream ->
-                wallpaperRepository.setWallpaper(resolvedId, stream)
-            }
+    ): Boolean {
+        val resolvedId =
+            recipientsRepository.getRecipientById(chatId)?.id
+                ?: recipientsRepository.getGroupById(chatId)?.id
+                ?: recipientsRepository.searchAny(chatId, maxCount = 1).firstOrNull()?.endpointValue
+                ?: chatId
+        val inputStream =
+            try {
+                contentResolver.openInputStream(wallpaperUri)
+            } catch (e: Exception) {
+                throw AppFunctionInvalidArgumentException("Cannot open wallpaper stream: ${e.message}")
+            } ?: throw AppFunctionInvalidArgumentException("Cannot open wallpaper stream")
+        return inputStream.use { stream ->
+            wallpaperRepository.setWallpaper(resolvedId, stream)
         }
+    }
+
+    /**
+     * Deletes chat messages matching a text query, optionally for a specific contact or group.
+     *
+     * @param query The text string to search for and delete. Cannot be empty.
+     * @param endpointValue Optional unique identifier of the contact or group to restrict deletion to.
+     * @return True if matching messages were deleted, false if no matching messages were found.
+     * @throws AppFunctionInvalidArgumentException If the query is blank.
+     */
+    @AppFunctionDeclaration(isEnabled = false, isDescribedByKDoc = true)
+    suspend fun deleteMessage(
+        query: String,
+        endpointValue: String? = null,
+    ): Boolean {
+        if (query.isBlank()) {
+            throw AppFunctionInvalidArgumentException("Query cannot be empty")
+        }
+        return messageRepository.deleteMessage(query, endpointValue)
+    }
 
     /**
      * Search for messages containing a query string, optionally filtered by a specific recipient.
@@ -302,46 +314,45 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
     suspend fun searchMessages(
         query: String,
         endpointValue: String? = null,
-    ): List<MessagesSearchResult> =
-        withContext(Dispatchers.IO) {
-            if (query.isBlank()) {
-                throw AppFunctionInvalidArgumentException("Query cannot be empty")
-            }
-            val targetIds =
-                if (endpointValue != null) {
-                    listOf(endpointValue)
-                } else {
-                    val individuals = recipientsRepository.getAllRecipients().map { it.id }
-                    val groups = recipientsRepository.getAllGroups().map { it.id }
-                    individuals + groups
-                }
-
-            val results = mutableListOf<MessagesSearchResult>()
-
-            for (id in targetIds) {
-                val messages = messageRepository.getMessages(id).first()
-                val matchingMessages =
-                    messages.filter { it.content.contains(query, ignoreCase = true) }
-                if (matchingMessages.isNotEmpty()) {
-                    results.add(
-                        MessagesSearchResult(
-                            endpointValue = id,
-                            messages =
-                                matchingMessages.map {
-                                    val senderDisplayName = getSenderDisplayName(it, id)
-                                    Message(
-                                        messageBody = it.content,
-                                        timestamp = it.sentAt,
-                                        senderDisplayName = senderDisplayName,
-                                    )
-                                },
-                        ),
-                    )
-                }
-            }
-
-            results
+    ): List<MessagesSearchResult> {
+        if (query.isBlank()) {
+            throw AppFunctionInvalidArgumentException("Query cannot be empty")
         }
+        val targetIds =
+            if (endpointValue != null) {
+                listOf(endpointValue)
+            } else {
+                val individuals = recipientsRepository.getAllRecipients().map { it.id }
+                val groups = recipientsRepository.getAllGroups().map { it.id }
+                individuals + groups
+            }
+
+        val results = mutableListOf<MessagesSearchResult>()
+
+        for (id in targetIds) {
+            val messages = messageRepository.getMessages(id).first()
+            val matchingMessages =
+                messages.filter { it.content.contains(query, ignoreCase = true) }
+            if (matchingMessages.isNotEmpty()) {
+                results.add(
+                    MessagesSearchResult(
+                        endpointValue = id,
+                        messages =
+                            matchingMessages.map {
+                                val senderDisplayName = getSenderDisplayName(it, id)
+                                Message(
+                                    messageBody = it.content,
+                                    timestamp = it.sentAt,
+                                    senderDisplayName = senderDisplayName,
+                                )
+                            },
+                    ),
+                )
+            }
+        }
+
+        return results
+    }
 
     private fun buildEditMessageUri(
         endpointValue: String,
@@ -368,22 +379,5 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
             } else {
                 "Me"
             }
-    }
-
-    companion object {
-        const val FUNCTION_ID_SEARCH_CONTACTS =
-            "com.example.chatapp.appfunctions.ChatAppFunctionService#searchContacts"
-        const val FUNCTION_ID_FETCH_SEND_MESSAGE_DETAILS =
-            "com.example.chatapp.appfunctions.ChatAppFunctionService#fetchSendMessageDetails"
-        const val FUNCTION_ID_SEND_MESSAGE =
-            "com.example.chatapp.appfunctions.ChatAppFunctionService#sendMessage"
-        const val FUNCTION_ID_MAKE_CALL =
-            "com.example.chatapp.appfunctions.ChatAppFunctionService#makeCall"
-        const val FUNCTION_ID_UPDATE_CHAT_WALLPAPER =
-            "com.example.chatapp.appfunctions.ChatAppFunctionService#updateChatWallpaper"
-        const val FUNCTION_ID_SEARCH_MESSAGES =
-            "com.example.chatapp.appfunctions.ChatAppFunctionService#searchMessages"
-        const val FUNCTION_ID_REVIEW_SEND_MESSAGE =
-            "com.example.chatapp.appfunctions.ChatAppFunctionService#reviewSendMessage"
     }
 }

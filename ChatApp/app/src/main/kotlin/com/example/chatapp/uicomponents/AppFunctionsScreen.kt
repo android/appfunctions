@@ -25,17 +25,26 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +66,35 @@ fun AppFunctionsScreen(
     onBackClick: () -> Unit,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    var showAdvancedDialog by rememberSaveable { mutableStateOf(false) }
+
+    if (showAdvancedDialog) {
+        AlertDialog(
+            onDismissRequest = { showAdvancedDialog = false },
+            title = { Text("Advanced AI Agent Features") },
+            text = {
+                if (uiState.advancedFunctions.isEmpty()) {
+                    Text("No advanced functions available.")
+                } else {
+                    LazyColumn {
+                        items(uiState.advancedFunctions) { function ->
+                            AppFunctionItem(
+                                id = function.id,
+                                isEnabled = function.isEnabled,
+                                description = function.description,
+                                onToggle = { enabled -> viewModel.toggleFunction(function.id, enabled) },
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAdvancedDialog = false }) {
+                    Text("Close")
+                }
+            },
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -98,15 +136,60 @@ fun AppFunctionsScreen(
                 contentPadding = innerPadding,
             ) {
                 item {
+                    Card(
+                        onClick = { showAdvancedDialog = true },
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                        colors =
+                            CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            ),
+                    ) {
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Advanced AI Agent Features",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                                Text(
+                                    text = "Tap to manage high-sensitivity capabilities",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "Open Advanced Features",
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                    }
+                }
+
+                item {
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                }
+
+                item {
                     Text(
-                        text = "Declared AppFunctions",
+                        text = "Standard Functions",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(16.dp),
                     )
                 }
 
-                items(uiState.functions) { function ->
+                items(uiState.baselineFunctions) { function ->
                     AppFunctionItem(
                         id = function.id,
                         isEnabled = function.isEnabled,

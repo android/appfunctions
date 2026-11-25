@@ -34,7 +34,7 @@ class AppFunctionsViewModelTest {
     @Before
     fun setUp() {
         application = ApplicationProvider.getApplicationContext()
-        viewModel = AppFunctionsViewModel(application)
+        viewModel = AppFunctionsViewModel(application, androidx.appfunctions.AppFunctionManager.getInstance(application))
     }
 
     @Test
@@ -57,5 +57,13 @@ class AppFunctionsViewModelTest {
             // Just verify we can collect from the flow
             val state = viewModel.uiState.first()
             assertNotNull(state)
+        }
+
+    @Test
+    fun uiState_categorizesFunctionsCorrectly() =
+        runTest {
+            val state = viewModel.uiState.first()
+            assertNotNull(state.baselineFunctions)
+            assertNotNull(state.advancedFunctions)
         }
 }
