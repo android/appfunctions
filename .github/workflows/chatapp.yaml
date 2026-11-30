@@ -132,6 +132,7 @@ jobs:
     needs: [changes, chatapp-build]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions: {}
     steps:
       - name: Check build result
