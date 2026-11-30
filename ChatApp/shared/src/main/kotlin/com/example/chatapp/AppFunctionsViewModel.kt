@@ -69,7 +69,6 @@ class AppFunctionsViewModel
         application: Application,
         private val appFunctionManager: AppFunctionManager?,
     ) : AndroidViewModel(application) {
-
         val uiState: StateFlow<AppFunctionsUiState> =
             appFunctionManager
                 ?.observeAppFunctions()
