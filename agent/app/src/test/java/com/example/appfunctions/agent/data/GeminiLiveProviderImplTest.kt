@@ -21,6 +21,7 @@ import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionParameterMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
+import com.example.appfunctions.agent.domain.LiveAudioConfig
 import com.example.appfunctions.agent.domain.LiveLlmEvent
 import com.example.appfunctions.agent.domain.ToolOutput
 import com.example.appfunctions.agent.domain.withSession
@@ -91,7 +92,15 @@ class GeminiLiveProviderImplTest {
                 apiKey = "secret-key",
                 tools = listOf(tool),
                 voiceName = GeminiLiveVoice.AOEDE.apiName,
-            ) {}
+            ) { session ->
+                assertEquals(
+                    LiveAudioConfig(
+                        inputSampleRateHz = 16_000,
+                        outputSampleRateHz = 24_000,
+                    ),
+                    session.audioConfig,
+                )
+            }
 
             assertTrue(capturedWsUrl!!.endsWith("?key=secret-key"))
             val setup = Json.parseToJsonElement(sentFrames.first()).jsonObject["setup"]!!.jsonObject
@@ -539,7 +548,8 @@ class GeminiLiveProviderImplTest {
             }
 
             assertEquals(2, receivedEvents.size)
-            assertTrue(receivedEvents[0] is LiveLlmEvent.Error)
+            val recoverableError = receivedEvents[0] as LiveLlmEvent.Error
+            assertFalse(recoverableError.isFatal)
             assertEquals(LiveLlmEvent.TurnComplete, receivedEvents[1])
         }
 
@@ -564,7 +574,9 @@ class GeminiLiveProviderImplTest {
             }
 
             assertEquals(1, closeEvents.size)
-            assertTrue((closeEvents.single() as LiveLlmEvent.Error).message.contains("Invalid API key"))
+            val closeError = closeEvents.single() as LiveLlmEvent.Error
+            assertTrue(closeError.isFatal)
+            assertTrue(closeError.message.contains("Invalid API key"))
 
             var receiveCount = 0
             val wsSession = mockk<WebSocketSession>(relaxed = true)

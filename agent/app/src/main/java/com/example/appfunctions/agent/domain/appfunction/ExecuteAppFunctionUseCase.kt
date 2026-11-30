@@ -27,8 +27,16 @@ import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionParcelableTypeMetadata
 import androidx.core.net.toUri
 import com.example.appfunctions.agent.data.AgentInternalTools
+import com.example.appfunctions.agent.data.db.entities.MessageAttachment
+import com.example.appfunctions.agent.domain.appinteraction.StartAppInteractionSessionUseCase
+import dagger.Lazy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import javax.inject.Inject
 
 /**
@@ -43,19 +51,23 @@ class ExecuteAppFunctionUseCase
         private val agentInternalTools: AgentInternalTools,
         private val grantAppFunctionUriPermissionsUseCase: GrantAppFunctionUriPermissionsUseCase,
         private val getAppFunctionsUseCase: GetAppFunctionsUseCase,
+        // Lazy so that the API 37.2-only session classes are never instantiated on older devices.
+        private val startAppInteractionSessionUseCase: Lazy<StartAppInteractionSessionUseCase>,
     ) {
         /**
          * Executes the use case.
          *
          * @param function The metadata of the function to execute.
          * @param parameters The input parameters for the function.
-         * @param threadId Optional chat thread ID used for interaction attribution on API 37+.
+         * @param threadId Chat thread ID used for interaction attribution on API 37+ and to cache
+         *   the [android.app.AppInteractionSession]. Callers without a real chat thread should
+         *   pass a stable default thread ID so the session is reused.
          * @return An [ExecuteAppFunctionResult].
          */
         suspend operator fun invoke(
             function: AppFunctionMetadata,
             parameters: AppFunctionData,
-            threadId: String? = null,
+            threadId: String,
         ): ExecuteAppFunctionResult {
             if (function.packageName == AgentInternalTools.INTERNAL_TOOL_PACKAGE) {
                 val availableApps =
@@ -83,12 +95,7 @@ class ExecuteAppFunctionUseCase
 
             val request =
                 if (Build.VERSION.SDK_INT >= 37) {
-                    val uri =
-                        if (threadId != null) {
-                            "appfunctions-agent://chat?threadId=$threadId".toUri()
-                        } else {
-                            "appfunctions-agent://chat".toUri()
-                        }
+                    val uri = "appfunctions-agent://chat?threadId=$threadId".toUri()
                     ExecuteAppFunctionRequest(
                         targetPackageName = function.packageName,
                         functionIdentifier = function.id,
@@ -109,7 +116,20 @@ class ExecuteAppFunctionUseCase
                 }
 
             return try {
-                when (val response = appFunctionManager.executeAppFunction(request)) {
+                // Session acquisition is inside the try so that failures (e.g. the user denying
+                // consent) are reported back to the model as a tool error.
+                val response =
+                    if (Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.CINNAMON_BUN_2) {
+                        val session =
+                            startAppInteractionSessionUseCase.get()(
+                                threadId,
+                                listOf(function.packageName),
+                            )
+                        appFunctionManager.executeAppFunction(session, request)
+                    } else {
+                        appFunctionManager.executeAppFunction(request)
+                    }
+                when (response) {
                     is ExecuteAppFunctionResponse.Success -> {
                         val data = response.returnValue
                         val valueType = function.response.valueType
@@ -154,7 +174,34 @@ class ExecuteAppFunctionUseCase
 /** Sealed class representing the result of an AppFunction execution. */
 sealed class ExecuteAppFunctionResult {
     data class Data(val data: AppFunctionData, val formattedJson: String) :
-        ExecuteAppFunctionResult()
+        ExecuteAppFunctionResult() {
+        /**
+         * Extracts an optional [MessageAttachment] (`imageUri` and `mimeType`) when [formattedJson]
+         * encodes a generated or returned media URI.
+         */
+        fun toAttachment(): MessageAttachment? {
+            val json =
+                try {
+                    Json.parseToJsonElement(formattedJson) as? JsonObject
+                } catch (_: SerializationException) {
+                    null
+                } ?: return null
+            val uri = (json[KEY_IMAGE_URI] as? JsonPrimitive)?.contentOrNull
+            if (uri.isNullOrBlank()) return null
+            val mimeType =
+                (json[KEY_MIME_TYPE] as? JsonPrimitive)
+                    ?.contentOrNull
+                    ?.takeIf { it.isNotBlank() }
+                    ?: DEFAULT_ATTACHMENT_MIME_TYPE
+            return MessageAttachment(uri = uri, mimeType = mimeType)
+        }
+
+        private companion object {
+            const val KEY_IMAGE_URI = "imageUri"
+            const val KEY_MIME_TYPE = "mimeType"
+            const val DEFAULT_ATTACHMENT_MIME_TYPE = "image/png"
+        }
+    }
 
     data class PendingIntentAction(val pendingIntent: PendingIntent) : ExecuteAppFunctionResult()
 
