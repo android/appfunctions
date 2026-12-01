@@ -57,7 +57,9 @@ class AppFunctionsViewModelTest {
 
     @After
     fun tearDown() {
-        runBlocking { viewModel.viewModelScope.coroutineContext.job.cancelAndJoin() }
+        if (::viewModel.isInitialized) {
+            runBlocking { viewModel.viewModelScope.coroutineContext.job.cancelAndJoin() }
+        }
     }
 
     @Test
@@ -102,19 +104,26 @@ class AppFunctionsViewModelTest {
     private suspend fun awaitAppFunctionsReady() {
         val userManager = checkNotNull(application.getSystemService(UserManager::class.java))
         val searchSpec = AppFunctionSearchSpec(packageNames = setOf(application.packageName))
+        var unmet = "no check finished"
         var lastError: Exception? = null
         val ready =
             withTimeoutOrNull(READY_TIMEOUT_MS) {
                 while (true) {
                     try {
-                        if (userManager.isUserUnlocked &&
-                            appFunctionManager.searchAppFunctions(searchSpec).any { it.id == FUNCTION_ID } &&
-                            appFunctionManager.getAppFunctionStates(listOf(functionName)).isNotEmpty()
-                        ) {
-                            // Collecting registers an observer, which the platform can also reject.
-                            withTimeoutOrNull(OBSERVER_PROBE_MS) { appFunctionManager.observeAppFunctions().first() }
-                            break
-                        }
+                        unmet =
+                            when {
+                                !userManager.isUserUnlocked -> "user is not unlocked"
+                                appFunctionManager.searchAppFunctions(searchSpec).none { it.id == FUNCTION_ID } ->
+                                    "$FUNCTION_ID is not indexed"
+                                appFunctionManager.getAppFunctionStates(listOf(functionName)).isEmpty() ->
+                                    "$FUNCTION_ID has no state"
+                                else -> {
+                                    // Collecting registers an observer, which the platform can also reject.
+                                    withTimeoutOrNull(OBSERVER_PROBE_MS) { appFunctionManager.observeAppFunctions().first() }
+                                    break
+                                }
+                            }
+                        lastError = null
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: IllegalStateException) {
@@ -125,7 +134,7 @@ class AppFunctionsViewModelTest {
                     delay(POLL_INTERVAL_MS)
                 }
             }
-        if (ready == null) fail("AppFunctions not ready after $READY_TIMEOUT_MS ms", lastError)
+        if (ready == null) fail("AppFunctions not ready after $READY_TIMEOUT_MS ms: ${lastError ?: unmet}", lastError)
     }
 
     private suspend fun awaitEnabledState(expected: Boolean) {
