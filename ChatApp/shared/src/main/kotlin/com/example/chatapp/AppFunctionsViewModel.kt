@@ -72,13 +72,12 @@ class AppFunctionsViewModel
         application: Application,
         private val appFunctionManager: AppFunctionManager?,
     ) : AndroidViewModel(application) {
-
-        private val _localOverrides = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+        private val localOverrides = MutableStateFlow<Map<String, Boolean>>(emptyMap())
 
         val uiState: StateFlow<AppFunctionsUiState> =
             combine(
                 appFunctionManager?.observeAppFunctions()?.map { Unit }?.onStart { emit(Unit) } ?: flowOf(Unit),
-                _localOverrides,
+                localOverrides,
             ) { _, overrides ->
                 loadAppFunctions(application.packageName, overrides)
             }.stateIn(
@@ -138,7 +137,7 @@ class AppFunctionsViewModel
             id: String,
             enabled: Boolean,
         ) {
-            _localOverrides.update { it + (id to enabled) }
+            localOverrides.update { it + (id to enabled) }
             viewModelScope.launch {
                 try {
                     val newState =
