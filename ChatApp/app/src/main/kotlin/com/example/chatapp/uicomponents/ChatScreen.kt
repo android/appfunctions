@@ -105,29 +105,34 @@ fun ChatScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(lifecycleOwner, viewModel) {
-        if (Build.VERSION.SDK_INT >= 37) {
-            val appFunctionManager = AppFunctionManager.getInstance(context)
-            val adapter =
-                appFunctionManager?.getHandleAppFunctionRequestAdapter<AppendDraftMessageSignature>()
-            if (appFunctionManager != null && adapter != null) {
-                val job =
-                    CoroutineScope(Dispatchers.Main).launch {
-                        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                            appFunctionManager.handleAppFunction(
-                                adapter.adapt { text ->
-                                    viewModel.appendDraft(text)
-                                    true
-                                },
-                            )
+        var job: kotlinx.coroutines.Job? = null
+        try {
+            if (Build.VERSION.SDK_INT >= 37) {
+                val appFunctionManager = AppFunctionManager.getInstance(context)
+                val adapter =
+                    appFunctionManager?.getHandleAppFunctionRequestAdapter<AppendDraftMessageSignature>()
+                if (appFunctionManager != null && adapter != null) {
+                    job =
+                        CoroutineScope(Dispatchers.Main).launch {
+                            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                                try {
+                                    appFunctionManager.handleAppFunction(
+                                        adapter.adapt { text ->
+                                            viewModel.appendDraft(text)
+                                            true
+                                        },
+                                    )
+                                } catch (e: Throwable) {
+                                    // Fall back gracefully if framework call is unsupported or restricted
+                                }
+                            }
                         }
-                    }
-                onDispose { job.cancel() }
-            } else {
-                onDispose {}
+                }
             }
-        } else {
-            onDispose {}
+        } catch (e: Throwable) {
+            // Fall back gracefully if AppFunctionManager is unavailable
         }
+        onDispose { job?.cancel() }
     }
 
     androidx.compose.runtime.LaunchedEffect(initialDraft) {
