@@ -161,6 +161,15 @@ class GeminiProviderImpl
                         put(KEY_SERVICE_TIER, JsonPrimitive(tierValue))
                     }
 
+                    if (convertedTools.isNotEmpty()) {
+                        // Validated mode constrains function call arguments to the declared schemas,
+                        // while the model can still answer in text.
+                        put(
+                            KEY_GENERATION_CONFIG,
+                            buildJsonObject { put(KEY_TOOL_CHOICE, VALUE_TOOL_CHOICE_VALIDATED) },
+                        )
+                    }
+
                     put(KEY_SYSTEM_INSTRUCTION, JsonPrimitive(getSystemInstruction()))
 
                     when (input) {
@@ -246,6 +255,11 @@ class GeminiProviderImpl
                     ?: return LlmResponse.Error("Missing interaction ID in response")
             val steps = jsonResponse[KEY_STEPS]?.jsonArray
 
+            val status = (jsonResponse[KEY_STATUS] as? JsonPrimitive)?.contentOrNull
+            if (status != null && status !in FINISHED_STATUSES) {
+                return LlmResponse.Error(unfinishedInteractionMessage(status, steps))
+            }
+
             val parts = mutableListOf<LlmResponsePart>()
 
             if (steps != null) {
@@ -254,18 +268,13 @@ class GeminiProviderImpl
                     val stepType = stepObj[KEY_TYPE]?.jsonPrimitive?.content
 
                     if (stepType == VALUE_MODEL_OUTPUT) {
-                        val content = stepObj[KEY_CONTENT]?.jsonArray
-                        if (content != null) {
-                            for (part in content) {
-                                val partObj = part.jsonObject
-                                val partType = partObj[KEY_TYPE]?.jsonPrimitive?.content
-                                if (partType == VALUE_TEXT) {
-                                    val text = partObj[KEY_TEXT]?.jsonPrimitive?.content
-                                    if (text != null) {
-                                        parts.add(LlmResponsePart.Text(text))
-                                    }
-                                }
-                            }
+                        texts(stepObj[KEY_CONTENT]).mapTo(parts) { LlmResponsePart.Text(it) }
+                    } else if (stepType == VALUE_THOUGHT) {
+                        // The thought's signature stays with the interaction on the server, which
+                        // previous_interaction_id continues; only its optional summary is read.
+                        for (summary in texts(stepObj[KEY_SUMMARY])) {
+                            Log.d(TAG, "Thought summary: $summary")
+                            parts.add(LlmResponsePart.Thought(summary))
                         }
                     } else if (stepType == VALUE_FUNCTION_CALL) {
                         val name =
@@ -308,6 +317,39 @@ class GeminiProviderImpl
                 parts = parts,
             )
         }
+
+        /**
+         * Returns the error for an interaction that ended with [status] instead of completing or
+         * waiting for function results. A cut-off (`incomplete`) response keeps its partial text but
+         * not its function calls, whose arguments may be cut off too.
+         */
+        private fun unfinishedInteractionMessage(
+            status: String,
+            steps: JsonArray?,
+        ): String {
+            if (status != VALUE_STATUS_INCOMPLETE) {
+                return "Gemini interaction ended without a response (status: $status)."
+            }
+            val partialText =
+                steps
+                    .orEmpty()
+                    .filter { it.jsonObject[KEY_TYPE]?.jsonPrimitive?.content == VALUE_MODEL_OUTPUT }
+                    .flatMap { texts(it.jsonObject[KEY_CONTENT]) }
+                    .joinToString("\n")
+            val message = "Gemini's response was cut off (status: $status)."
+            return if (partialText.isEmpty()) message else "$message Partial response:\n\n$partialText"
+        }
+
+        /** Returns the texts of the `text` items of [content], a step's `content` or `summary` array. */
+        private fun texts(content: JsonElement?): List<String> =
+            content?.jsonArray.orEmpty().mapNotNull { item ->
+                val itemObj = item.jsonObject
+                if (itemObj[KEY_TYPE]?.jsonPrimitive?.content == VALUE_TEXT) {
+                    itemObj[KEY_TEXT]?.jsonPrimitive?.content
+                } else {
+                    null
+                }
+            }
 
         /**
          * Builds the result of a `function_result`: the result text, followed by the images the
@@ -414,6 +456,9 @@ class GeminiProviderImpl
 
             private const val KEY_MODEL = "model"
             private const val KEY_SERVICE_TIER = "service_tier"
+            private const val KEY_GENERATION_CONFIG = "generation_config"
+            private const val KEY_TOOL_CHOICE = "tool_choice"
+            private const val VALUE_TOOL_CHOICE_VALIDATED = "validated"
             private const val KEY_INPUT = "input"
             private const val KEY_TOOLS = "tools"
             private const val KEY_TYPE = "type"
@@ -422,9 +467,15 @@ class GeminiProviderImpl
             private const val KEY_SYSTEM_INSTRUCTION = "system_instruction"
             private const val HEADER_API_KEY = "x-goog-api-key"
             private const val KEY_ID = "id"
+            private const val KEY_STATUS = "status"
+            private const val VALUE_STATUS_COMPLETED = "completed"
+            private const val VALUE_STATUS_REQUIRES_ACTION = "requires_action"
+            private const val VALUE_STATUS_INCOMPLETE = "incomplete"
             private const val KEY_STEPS = "steps"
             private const val KEY_CONTENT = "content"
             private const val VALUE_MODEL_OUTPUT = "model_output"
+            private const val VALUE_THOUGHT = "thought"
+            private const val KEY_SUMMARY = "summary"
             private const val VALUE_TEXT = "text"
             private const val KEY_TEXT = "text"
             private const val VALUE_FUNCTION_CALL = "function_call"
@@ -438,6 +489,12 @@ class GeminiProviderImpl
 
             /** Image formats Gemini accepts in function results. */
             private val SUPPORTED_IMAGE_MIME_TYPES = setOf("image/png", "image/jpeg", "image/webp")
+
+            /**
+             * Statuses of an interaction whose steps are complete: a final response, or function calls
+             * waiting for their results.
+             */
+            private val FINISHED_STATUSES = setOf(VALUE_STATUS_COMPLETED, VALUE_STATUS_REQUIRES_ACTION)
 
             /** Names of Gemini 1 and 2 models, which don't accept images in function results. */
             private val PRE_GEMINI_3_MODEL_NAME = Regex("^gemini-[12][.-]")
