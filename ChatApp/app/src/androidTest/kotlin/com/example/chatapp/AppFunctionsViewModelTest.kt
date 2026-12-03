@@ -50,10 +50,9 @@ class AppFunctionsViewModelTest {
     @Before
     fun setUp() {
         application = ApplicationProvider.getApplicationContext()
-        viewModel = AppFunctionsViewModel(application, androidx.appfunctions.AppFunctionManager.getInstance(application))
+        viewModel = AppFunctionsViewModel(application, appFunctionManager)
         appFunctionManager = checkNotNull(AppFunctionManager.getInstance(application))
         runBlocking { awaitAppFunctionsReady() }
-        viewModel = AppFunctionsViewModel(application)
     }
 
     @After
