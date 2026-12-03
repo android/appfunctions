@@ -9,10 +9,6 @@ on:
       - '.github/workflows/agent.yaml'
       - '.github/ci-gradle.properties'
   pull_request:
-    paths:
-      - 'agent/**'
-      - '.github/workflows/agent.yaml'
-      - '.github/ci-gradle.properties'
   workflow_dispatch:
 
 concurrency:
@@ -20,8 +16,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: "Check changes"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      run_ci: ${{ steps.filter.outputs.run_ci }}
+    steps:
+      - name: Checkout
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Check changed paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "run_ci=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed_files="$(git diff --no-renames --name-only "origin/$BASE_REF...HEAD")"
+          # git wraps paths with non-ASCII or special characters in double quotes.
+          if grep -qE '^"?(agent/|\.github/workflows/agent\.yaml|\.github/ci-gradle\.properties)' <<< "$changed_files"; then
+            echo "run_ci=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_ci=false" >> "$GITHUB_OUTPUT"
+          fi
+
   agent-build:
-    name: "Agent build & test"
+    name: "Agent spotless, tests & APKs"
+    needs: changes
+    if: needs.changes.outputs.run_ci == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -35,7 +65,7 @@ jobs:
         run: mkdir -p ~/.gradle ; cp .github/ci-gradle.properties ~/.gradle/gradle.properties
 
       - name: Set up JDK 21
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'zulu'
           java-version: 21
@@ -88,3 +118,34 @@ jobs:
         with:
           name: agent-apks
           path: agent/app/build/outputs/apk/**/*.apk
+
+  # Required status check in the rules-main ruleset, so keep its name in sync. GitHub counts a
+  # skipped required check as passing, so this job always runs and fails unless the build passed or
+  # was skipped because the change touches no agent files.
+  agent-gate:
+    name: "Agent build & test"
+    needs: [changes, agent-build]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check build result
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          RUN_CI: ${{ needs.changes.outputs.run_ci }}
+          BUILD_RESULT: ${{ needs.agent-build.result }}
+        run: |
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::Check changes finished with '$CHANGES_RESULT', so the agent build was not verified."
+            exit 1
+          fi
+          if [ "$RUN_CI" = "false" ] && [ "$BUILD_RESULT" = "skipped" ]; then
+            echo "No agent files changed, so the agent build is not needed."
+            exit 0
+          fi
+          if [ "$BUILD_RESULT" != "success" ]; then
+            echo "::error::Agent spotless, tests & APKs finished with '$BUILD_RESULT'."
+            exit 1
+          fi
+          echo "Agent spotless, tests & APKs passed."
