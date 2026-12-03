@@ -63,6 +63,10 @@ class AppFunctionInstrumentationTest {
     @Test
     fun testSend_success() =
         runBlocking<Unit> {
+            appFunctionManager.setAppFunctionEnabled(
+                ChatAppFunctionService.FUNCTION_ID_SEND_MESSAGE,
+                AppFunctionManager.APP_FUNCTION_STATE_ENABLED,
+            )
             val sendMessageFunctionMetadata =
                 appFunctionManager
                     .searchAppFunctions(
@@ -99,6 +103,10 @@ class AppFunctionInstrumentationTest {
     @Test
     fun testSend_emptyContent_fails() =
         runBlocking<Unit> {
+            appFunctionManager.setAppFunctionEnabled(
+                ChatAppFunctionService.FUNCTION_ID_SEND_MESSAGE,
+                AppFunctionManager.APP_FUNCTION_STATE_ENABLED,
+            )
             val sendMessageFunctionMetadata =
                 appFunctionManager
                     .searchAppFunctions(
@@ -165,5 +173,77 @@ class AppFunctionInstrumentationTest {
                         endpointDisplayName = "alice@example.com",
                     ),
                 )
+        }
+
+    @Test
+    fun testHighSensitivityFunctions_disabledByDefault() =
+        runBlocking<Unit> {
+            val highSensitivityIds =
+                listOf(
+                    ChatAppFunctionService.FUNCTION_ID_SEND_MESSAGE,
+                    ChatAppFunctionService.FUNCTION_ID_MAKE_CALL,
+                    ChatAppFunctionService.FUNCTION_ID_UPDATE_CHAT_WALLPAPER,
+                    ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
+                )
+            val functions =
+                appFunctionManager.searchAppFunctions(
+                    AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
+                )
+            val functionNames =
+                functions.filter { it.id in highSensitivityIds }.map { it.name }
+            if (functionNames.isNotEmpty()) {
+                val states = appFunctionManager.getAppFunctionStates(functionNames)
+                for (state in states) {
+                    assertThat(state.isEnabled).isFalse()
+                }
+            }
+        }
+
+    @Test
+    fun testAdvancedAgentFeatures_enableAndDisableLifecycle() =
+        runBlocking<Unit> {
+            val highSensitivityIds =
+                listOf(
+                    ChatAppFunctionService.FUNCTION_ID_SEND_MESSAGE,
+                    ChatAppFunctionService.FUNCTION_ID_MAKE_CALL,
+                    ChatAppFunctionService.FUNCTION_ID_UPDATE_CHAT_WALLPAPER,
+                    ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
+                )
+
+            // 1. Enable batch
+            for (id in highSensitivityIds) {
+                appFunctionManager.setAppFunctionEnabled(
+                    id,
+                    AppFunctionManager.APP_FUNCTION_STATE_ENABLED,
+                )
+            }
+
+            val functions =
+                appFunctionManager.searchAppFunctions(
+                    AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
+                )
+            val functionNames =
+                functions.filter { it.id in highSensitivityIds }.map { it.name }
+            if (functionNames.isNotEmpty()) {
+                var states = appFunctionManager.getAppFunctionStates(functionNames)
+                for (state in states) {
+                    assertThat(state.isEnabled).isTrue()
+                }
+            }
+
+            // 2. Disable batch
+            for (id in highSensitivityIds) {
+                appFunctionManager.setAppFunctionEnabled(
+                    id,
+                    AppFunctionManager.APP_FUNCTION_STATE_DISABLED,
+                )
+            }
+
+            if (functionNames.isNotEmpty()) {
+                val states = appFunctionManager.getAppFunctionStates(functionNames)
+                for (state in states) {
+                    assertThat(state.isEnabled).isFalse()
+                }
+            }
         }
 }

@@ -69,25 +69,74 @@ fun WearAppFunctionsScreen(viewModel: AppFunctionsViewModel = hiltViewModel()) {
                     )
                 }
             } else {
-                items(uiState.functions) { function ->
-                    SwitchButton(
-                        transformation = SurfaceTransformation(transformationSpec),
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, transformationSpec),
-                        checked = function.isEnabled,
-                        onCheckedChange = { enabled ->
-                            viewModel.toggleFunction(function.id, enabled)
-                        },
-                        label = {
-                            val shortName = function.id.substringAfterLast("#").substringAfterLast(".")
-                            Text(text = shortName)
-                        },
-                        secondaryLabel = {
-                            Text(text = function.description ?: function.id)
-                        },
-                    )
+                if (uiState.advancedFunctions.isNotEmpty()) {
+                    item {
+                        ListHeader(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .transformedHeight(this, transformationSpec),
+                            transformation = SurfaceTransformation(transformationSpec),
+                        ) {
+                            Text("Advanced Features")
+                        }
+                    }
+
+                    items(uiState.advancedFunctions) { function ->
+                        SwitchButton(
+                            transformation = SurfaceTransformation(transformationSpec),
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .transformedHeight(this, transformationSpec),
+                            checked = function.isEnabled,
+                            onCheckedChange = { enabled ->
+                                viewModel.toggleFunction(function.id, enabled)
+                            },
+                            label = {
+                                val shortName = function.id.substringAfterLast("#").substringAfterLast(".")
+                                Text(text = shortName)
+                            },
+                            secondaryLabel = {
+                                Text(text = function.description ?: function.id)
+                            },
+                        )
+                    }
+                }
+
+                if (uiState.baselineFunctions.isNotEmpty()) {
+                    item {
+                        ListHeader(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .transformedHeight(this, transformationSpec),
+                            transformation = SurfaceTransformation(transformationSpec),
+                        ) {
+                            Text("Standard Functions")
+                        }
+                    }
+
+                    items(uiState.baselineFunctions) { function ->
+                        SwitchButton(
+                            transformation = SurfaceTransformation(transformationSpec),
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .transformedHeight(this, transformationSpec),
+                            checked = function.isEnabled,
+                            onCheckedChange = { enabled ->
+                                viewModel.toggleFunction(function.id, enabled)
+                            },
+                            label = {
+                                val shortName = function.id.substringAfterLast("#").substringAfterLast(".")
+                                Text(text = shortName)
+                            },
+                            secondaryLabel = {
+                                Text(text = function.description ?: function.id)
+                            },
+                        )
+                    }
                 }
             }
         }

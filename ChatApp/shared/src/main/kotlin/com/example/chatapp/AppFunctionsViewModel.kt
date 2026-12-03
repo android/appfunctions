@@ -24,9 +24,12 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -46,10 +49,14 @@ data class AppFunctionInfo(
 /**
  * UI state for the App Functions settings screen.
  *
- * @property functions The list of available app functions and their current status.
+ * @property functions All available app functions.
+ * @property baselineFunctions Low-risk baseline app functions.
+ * @property advancedFunctions High-sensitivity advanced app functions.
  */
 data class AppFunctionsUiState(
     val functions: List<AppFunctionInfo> = emptyList(),
+    val baselineFunctions: List<AppFunctionInfo> = emptyList(),
+    val advancedFunctions: List<AppFunctionInfo> = emptyList(),
 )
 
 /**
@@ -63,22 +70,26 @@ class AppFunctionsViewModel
     @Inject
     constructor(
         application: Application,
+        private val appFunctionManager: AppFunctionManager?,
     ) : AndroidViewModel(application) {
-        private val appFunctionManager = AppFunctionManager.getInstance(application)
+        private val localOverrides = MutableStateFlow<Map<String, Boolean>>(emptyMap())
 
         val uiState: StateFlow<AppFunctionsUiState> =
-            appFunctionManager
-                ?.observeAppFunctions()
-                ?.map { loadAppFunctions(application.packageName) }
-                ?.onStart { emit(loadAppFunctions(application.packageName)) }
-                ?.stateIn(
-                    scope = viewModelScope,
-                    started = SharingStarted.WhileSubscribed(5000),
-                    initialValue = AppFunctionsUiState(),
-                )
-                ?: MutableStateFlow(AppFunctionsUiState())
+            combine(
+                appFunctionManager?.observeAppFunctions()?.map { Unit }?.onStart { emit(Unit) } ?: flowOf(Unit),
+                localOverrides,
+            ) { _, overrides ->
+                loadAppFunctions(application.packageName, overrides)
+            }.stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = AppFunctionsUiState(),
+            )
 
-        private suspend fun loadAppFunctions(packageName: String): AppFunctionsUiState {
+        private suspend fun loadAppFunctions(
+            packageName: String,
+            overrides: Map<String, Boolean> = emptyMap(),
+        ): AppFunctionsUiState {
             if (appFunctionManager == null) return AppFunctionsUiState()
             val functions =
                 appFunctionManager.searchAppFunctions(
@@ -92,14 +103,28 @@ class AppFunctionsViewModel
             val functionInfos =
                 functions
                     .map {
+                        val shortName = it.id.substringAfterLast("#").substringAfterLast(".")
+                        val isDefaultOff = shortName in HIGH_SENSITIVITY_KEYWORDS
+                        val osEnabled = statesByName[it.name]?.isEnabled ?: !isDefaultOff
+                        val effectiveEnabled = overrides[it.id] ?: osEnabled
                         AppFunctionInfo(
                             id = it.id,
-                            isEnabled = statesByName[it.name]?.isEnabled ?: true,
+                            isEnabled = effectiveEnabled,
                             description = it.description,
                         )
                     }.sortedBy { it.id }
 
-            return AppFunctionsUiState(functions = functionInfos)
+            val (advanced, baseline) =
+                functionInfos.partition { info ->
+                    val shortName = info.id.substringAfterLast("#").substringAfterLast(".")
+                    shortName in HIGH_SENSITIVITY_KEYWORDS
+                }
+
+            return AppFunctionsUiState(
+                functions = functionInfos,
+                baselineFunctions = baseline,
+                advancedFunctions = advanced,
+            )
         }
 
         /**
@@ -112,14 +137,36 @@ class AppFunctionsViewModel
             id: String,
             enabled: Boolean,
         ) {
+            localOverrides.update { it + (id to enabled) }
             viewModelScope.launch {
-                val newState =
-                    if (enabled) {
-                        AppFunctionManager.APP_FUNCTION_STATE_ENABLED
-                    } else {
-                        AppFunctionManager.APP_FUNCTION_STATE_DISABLED
-                    }
-                appFunctionManager?.setAppFunctionEnabled(id, newState)
+                try {
+                    val newState =
+                        if (enabled) {
+                            AppFunctionManager.APP_FUNCTION_STATE_ENABLED
+                        } else {
+                            AppFunctionManager.APP_FUNCTION_STATE_DISABLED
+                        }
+                    val packageName = getApplication<Application>().packageName
+                    val functions =
+                        appFunctionManager?.searchAppFunctions(
+                            AppFunctionSearchSpec(packageNames = setOf(packageName)),
+                        ).orEmpty()
+                    val targetName = functions.find { it.id == id }?.name ?: id
+                    appFunctionManager?.setAppFunctionEnabled(targetName.toString(), newState)
+                } catch (e: Throwable) {
+                    // Gracefully catch system framework permission or state exceptions
+                }
             }
+        }
+
+        companion object {
+            /** High-sensitivity keywords guarded by "Advanced AI Agent Features". */
+            val HIGH_SENSITIVITY_KEYWORDS =
+                setOf(
+                    "sendMessage",
+                    "makeCall",
+                    "updateChatWallpaper",
+                    "deleteMessage",
+                )
         }
     }
