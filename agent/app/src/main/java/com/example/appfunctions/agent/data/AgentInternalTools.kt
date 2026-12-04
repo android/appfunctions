@@ -540,11 +540,11 @@ class AgentInternalTools
             val data =
                 if (valueType is AppFunctionObjectTypeMetadata) {
                     val locationData =
-                        AppFunctionData.Builder(valueType, function.components)
+                        AppFunctionData.Builder(valueType, function.packageMetadata.components)
                             .setDouble("latitude", location.latitude)
                             .setDouble("longitude", location.longitude)
                             .build()
-                    AppFunctionData.Builder(function.response, function.components)
+                    AppFunctionData.Builder(function.response, function.packageMetadata.components)
                         .setAppFunctionData(PROPERTY_RETURN_VALUE, locationData)
                         .build()
                 } else {
@@ -569,12 +569,12 @@ class AgentInternalTools
             val data =
                 if (valueType is AppFunctionObjectTypeMetadata) {
                     val imageData =
-                        AppFunctionData.Builder(valueType, function.components)
+                        AppFunctionData.Builder(valueType, function.packageMetadata.components)
                             .setString("imageUri", result.imageUri)
                             .setString("mimeType", result.mimeType)
                             .setString("prompt", result.prompt)
                             .build()
-                    AppFunctionData.Builder(function.response, function.components)
+                    AppFunctionData.Builder(function.response, function.packageMetadata.components)
                         .setAppFunctionData(PROPERTY_RETURN_VALUE, imageData)
                         .build()
                 } else {

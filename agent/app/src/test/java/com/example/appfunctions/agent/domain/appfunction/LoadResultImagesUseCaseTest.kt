@@ -456,7 +456,7 @@ class LoadResultImagesUseCaseTest {
         formattedJson: String = "{}",
     ) = ExecuteAppFunctionResult.Data(
         data =
-            AppFunctionData.Builder(function.response, function.components)
+            AppFunctionData.Builder(function.response, function.packageMetadata.components)
                 .setAppFunctionData(PROPERTY_RETURN_VALUE, value)
                 .build(),
         formattedJson = formattedJson,

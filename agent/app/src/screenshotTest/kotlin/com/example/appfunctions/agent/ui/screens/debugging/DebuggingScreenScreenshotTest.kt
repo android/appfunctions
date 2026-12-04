@@ -15,6 +15,7 @@
  */
 package com.example.appfunctions.agent.ui.screens.debugging
 
+import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.metadata.AppFunctionArrayTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionBooleanTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionComponentsMetadata
@@ -24,6 +25,7 @@ import androidx.appfunctions.metadata.AppFunctionIntTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionLongTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionObjectTypeMetadata
+import androidx.appfunctions.metadata.AppFunctionPackageMetadata
 import androidx.appfunctions.metadata.AppFunctionParameterMetadata
 import androidx.appfunctions.metadata.AppFunctionReferenceTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
@@ -211,9 +213,7 @@ fun DebuggingScreenFunctionWithEnumScreenshotPreview() {
     val intEnumType = AppFunctionIntTypeMetadata(isNullable = false, enumValues = setOf(1, 2, 3))
     val function =
         AppFunctionMetadata(
-            id = "enum_function",
-            packageName = "com.example.test",
-            isEnabled = true,
+            name = AppFunctionName(packageName = "com.example.test", functionIdentifier = "enum_function"),
             schema = null,
             parameters =
                 listOf(
@@ -235,7 +235,8 @@ fun DebuggingScreenFunctionWithEnumScreenshotPreview() {
                     valueType = AppFunctionStringTypeMetadata(isNullable = false),
                     description = "Returns a string",
                 ),
-            components = AppFunctionComponentsMetadata(emptyMap()),
+            packageMetadata =
+                AppFunctionPackageMetadata(packageName = "com.example.test", components = AppFunctionComponentsMetadata(emptyMap())),
             description = "Function with enum parameters",
             deprecation = null,
         )
@@ -359,13 +360,11 @@ private fun createFakeFunction(): AppFunctionMetadata {
         )
 
     return AppFunctionMetadata(
-        id = "test_function",
-        packageName = "com.example.test",
-        isEnabled = true,
+        name = AppFunctionName(packageName = "com.example.test", functionIdentifier = "test_function"),
         schema = null,
         parameters = parameters,
         response = response,
-        components = components,
+        packageMetadata = AppFunctionPackageMetadata(packageName = "com.example.test", components = components),
         description = "Test function description",
         deprecation = null,
     )

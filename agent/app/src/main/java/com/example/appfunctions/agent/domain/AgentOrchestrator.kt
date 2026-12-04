@@ -426,13 +426,13 @@ class AgentOrchestrator
                 val convertedLocalFileInput =
                     resolveRemoteFileToLocalUriUseCase(
                         parameters = matchingTool.parameters,
-                        components = matchingTool.components,
+                        components = matchingTool.packageMetadata.components,
                         inputs = inputs,
                     )
                 val appFunctionDataResult =
                     convertInputToAppFunctionDataUseCase(
                         parameters = matchingTool.parameters,
-                        components = matchingTool.components,
+                        components = matchingTool.packageMetadata.components,
                         inputs = convertedLocalFileInput,
                     )
                 if (appFunctionDataResult.isFailure) {

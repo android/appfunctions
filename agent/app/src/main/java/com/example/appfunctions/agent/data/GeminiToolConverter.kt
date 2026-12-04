@@ -65,7 +65,7 @@ class GeminiToolConverter
                                     val typeSchema =
                                         mapDataTypeToGeminiSchema(
                                             parameter.dataType,
-                                            tool.components,
+                                            tool.packageMetadata.components,
                                             tool.id,
                                             parameterName = parameter.name,
                                         )

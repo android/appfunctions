@@ -223,7 +223,7 @@ class DebuggingViewModel
                         withContext(Dispatchers.Default) {
                             convertInputToAppFunctionDataUseCase(
                                 parameters = function.parameters,
-                                components = function.components,
+                                components = function.packageMetadata.components,
                                 inputs = inputs,
                             )
                         }
