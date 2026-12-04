@@ -18,8 +18,10 @@ package com.example.appfunctions.agent.data
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.metadata.AppFunctionComponentsMetadata
 import androidx.appfunctions.metadata.AppFunctionMetadata
+import androidx.appfunctions.metadata.AppFunctionPackageMetadata
 import androidx.appfunctions.metadata.AppFunctionParameterMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
@@ -410,9 +412,11 @@ abstract class LiveLlmProviderIntegrationTestBase {
     private fun createWeatherTool(): AppFunctionMetadata {
         val stringType = AppFunctionStringTypeMetadata(isNullable = false)
         return AppFunctionMetadata(
-            id = "com.example.appfunctions.agent.get_weather",
-            packageName = "com.example.appfunctions.agent",
-            isEnabled = true,
+            name =
+                AppFunctionName(
+                    packageName = "com.example.appfunctions.agent",
+                    functionIdentifier = "com.example.appfunctions.agent.get_weather",
+                ),
             schema = null,
             parameters =
                 listOf(
@@ -428,7 +432,11 @@ abstract class LiveLlmProviderIntegrationTestBase {
                     valueType = stringType,
                     description = "Returns the current weather description",
                 ),
-            components = AppFunctionComponentsMetadata(emptyMap()),
+            packageMetadata =
+                AppFunctionPackageMetadata(
+                    packageName = "com.example.appfunctions.agent",
+                    components = AppFunctionComponentsMetadata(emptyMap()),
+                ),
             description = "Gets the current weather for a given location.",
             deprecation = null,
         )

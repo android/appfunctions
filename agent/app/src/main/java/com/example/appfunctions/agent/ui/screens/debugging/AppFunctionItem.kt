@@ -250,7 +250,7 @@ fun AppFunctionItem(
                                             inputValues + (parameter.name to value),
                                         )
                                     },
-                                    components = function.components,
+                                    components = function.packageMetadata.components,
                                 )
                             }
                         }

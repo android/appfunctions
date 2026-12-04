@@ -1,6 +1,6 @@
 [versions]
 agp = "9.5.1"
-appfunctions = "1.0.0-rc01"
+appfunctions = "1.1.0-SNAPSHOT"
 kotlin = "2.4.21"
 coreKtx = "1.19.1"
 junit = "4.13.2"
