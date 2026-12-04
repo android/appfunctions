@@ -39,6 +39,14 @@ interface LlmProvider {
     suspend fun getAvailableModels(apiKey: String?): List<LlmModel> = emptyList()
 
     /**
+     * Whether [modelName] can search the `deferredTools` of [generateResponse]: load their full
+     * declarations on demand, with the provider's built-in tool search. A provider may only find
+     * out from the model's response that it can't; it then declares the deferred tools in full and
+     * returns false for the model from then on.
+     */
+    fun supportsToolSearch(modelName: String): Boolean = false
+
+    /**
      * Generates a response from the LLM.
      *
      * @param previousInteractionId The ID of the previous interaction to continue the conversation.
@@ -48,6 +56,10 @@ interface LlmProvider {
      * @param apiKey The API key for the LLM provider.
      * @param modelName The name of the model to use.
      * @param serviceTier The processing tier to request for this call.
+     * @param deferredTools Tools the model can call but loads on demand: when
+     *   [supportsToolSearch] is true for [modelName], only their names and descriptions are sent
+     *   until the model searches for the ones it needs. Otherwise they are declared in full, like
+     *   [tools].
      * @return The response from the LLM, including the new interaction ID.
      */
     suspend fun generateResponse(
@@ -57,6 +69,7 @@ interface LlmProvider {
         apiKey: String,
         modelName: String,
         serviceTier: ServiceTier = ServiceTier.STANDARD,
+        deferredTools: List<AppFunctionMetadata> = emptyList(),
     ): LlmResponse
 }
 

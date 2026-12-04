@@ -21,7 +21,10 @@ sealed class AgentStatus {
 
     object Thinking : AgentStatus()
 
-    /** Progressive tool disclosure L0: the model is reviewing the one-line app catalog. */
+    /**
+     * Progressive tool disclosure L0: the model is reviewing which apps and functions it can load,
+     * from the one-line app catalog or the names and descriptions of the deferred functions.
+     */
     object CheckingCapabilities : AgentStatus()
 
     /** Progressive tool disclosure L1: the model is reading the details of [packageNames]. */

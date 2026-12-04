@@ -15,9 +15,12 @@
  */
 package com.example.appfunctions.agent.domain
 
+import androidx.appfunctions.metadata.AppFunctionMetadata
 import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.LlmProviderName
+import com.example.appfunctions.agent.data.ServiceTier
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -51,5 +54,23 @@ class LlmProviderTest {
         val provider = FakeLlmProvider().apply { defaultModelName = "gemini-flash-latest" }
 
         assertNull(provider.resolveDefaultModel(emptyList()))
+    }
+
+    @Test
+    fun supportsToolSearch_notOverridden_returnsFalse() {
+        val provider =
+            object : LlmProvider {
+                override suspend fun generateResponse(
+                    previousInteractionId: String?,
+                    input: LlmInput,
+                    tools: List<AppFunctionMetadata>,
+                    apiKey: String,
+                    modelName: String,
+                    serviceTier: ServiceTier,
+                    deferredTools: List<AppFunctionMetadata>,
+                ): LlmResponse = LlmResponse.Error("Not called")
+            }
+
+        assertFalse(provider.supportsToolSearch("gemini-flash-latest"))
     }
 }
