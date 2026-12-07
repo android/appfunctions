@@ -63,66 +63,87 @@ class AppFunctionInstrumentationTest {
     @Test
     fun testSend_success() =
         runBlocking<Unit> {
-            val sendMessageFunctionMetadata =
-                appFunctionManager
-                    .searchAppFunctions(
-                        AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
-                    )
-                    .single { it.id == ChatAppFunctionService.FUNCTION_ID_SEND_MESSAGE }
-            val testRecipient = recipientsRepository.getAllRecipients().first()
-            val request =
-                ExecuteAppFunctionRequest(
-                    targetPackageName = context.packageName,
+            try {
+                appFunctionManager.setAppFunctionEnabled(
                     ChatAppFunctionService.FUNCTION_ID_SEND_MESSAGE,
-                    AppFunctionData.Builder(
-                        sendMessageFunctionMetadata.parameters,
-                        sendMessageFunctionMetadata.components,
-                    )
-                        .setString("endpointValue", testRecipient.id)
-                        .setString("messageBody", "Hello!")
-                        .build(),
+                    AppFunctionManager.APP_FUNCTION_STATE_ENABLED,
                 )
+                val sendMessageFunctionMetadata =
+                    appFunctionManager
+                        .searchAppFunctions(
+                            AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
+                        )
+                        .single { it.id == ChatAppFunctionService.FUNCTION_ID_SEND_MESSAGE }
+                val testRecipient = recipientsRepository.getAllRecipients().first()
+                val request =
+                    ExecuteAppFunctionRequest(
+                        targetPackageName = context.packageName,
+                        ChatAppFunctionService.FUNCTION_ID_SEND_MESSAGE,
+                        AppFunctionData.Builder(
+                            sendMessageFunctionMetadata.parameters,
+                            sendMessageFunctionMetadata.components,
+                        )
+                            .setString("endpointValue", testRecipient.id)
+                            .setString("messageBody", "Hello!")
+                            .build(),
+                    )
 
-            val response = appFunctionManager.executeAppFunction(request)
-            val successResponse = assertIs<ExecuteAppFunctionResponse.Success>(response)
-            assertThat(
-                successResponse.returnValue
-                    .getString(ExecuteAppFunctionResponse.Success.PROPERTY_RETURN_VALUE),
-            )
-                .isEqualTo("Message sent to: Alice Smith.")
-            // Verify that the message was actually saved in the repository
-            val messages = messageRepository.getMessages(testRecipient.id).first()
-            assertThat(messages).isNotEmpty()
-            assertThat(messages.first().content).isEqualTo("Hello!")
+                val response = appFunctionManager.executeAppFunction(request)
+                val successResponse = assertIs<ExecuteAppFunctionResponse.Success>(response)
+                assertThat(
+                    successResponse.returnValue
+                        .getString(ExecuteAppFunctionResponse.Success.PROPERTY_RETURN_VALUE),
+                )
+                    .isEqualTo("Message sent to: Alice Smith.")
+                val messages = messageRepository.getMessages(testRecipient.id).first()
+                assertThat(messages).isNotEmpty()
+                assertThat(messages.first().content).isEqualTo("Hello!")
+            } finally {
+                appFunctionManager.setAppFunctionEnabled(
+                    ChatAppFunctionService.FUNCTION_ID_SEND_MESSAGE,
+                    AppFunctionManager.APP_FUNCTION_STATE_DEFAULT,
+                )
+            }
         }
 
     @Test
     fun testSend_emptyContent_fails() =
         runBlocking<Unit> {
-            val sendMessageFunctionMetadata =
-                appFunctionManager
-                    .searchAppFunctions(
-                        AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
-                    )
-                    .single { it.id == ChatAppFunctionService.FUNCTION_ID_SEND_MESSAGE }
-            val testRecipient = recipientsRepository.getAllRecipients().first()
-            val request =
-                ExecuteAppFunctionRequest(
-                    targetPackageName = context.packageName,
+            try {
+                appFunctionManager.setAppFunctionEnabled(
                     ChatAppFunctionService.FUNCTION_ID_SEND_MESSAGE,
-                    AppFunctionData.Builder(
-                        sendMessageFunctionMetadata.parameters,
-                        sendMessageFunctionMetadata.components,
-                    )
-                        .setString("endpointValue", testRecipient.id)
-                        .setString("messageBody", "")
-                        .build(),
+                    AppFunctionManager.APP_FUNCTION_STATE_ENABLED,
                 )
+                val sendMessageFunctionMetadata =
+                    appFunctionManager
+                        .searchAppFunctions(
+                            AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
+                        )
+                        .single { it.id == ChatAppFunctionService.FUNCTION_ID_SEND_MESSAGE }
+                val testRecipient = recipientsRepository.getAllRecipients().first()
+                val request =
+                    ExecuteAppFunctionRequest(
+                        targetPackageName = context.packageName,
+                        ChatAppFunctionService.FUNCTION_ID_SEND_MESSAGE,
+                        AppFunctionData.Builder(
+                            sendMessageFunctionMetadata.parameters,
+                            sendMessageFunctionMetadata.components,
+                        )
+                            .setString("endpointValue", testRecipient.id)
+                            .setString("messageBody", "")
+                            .build(),
+                    )
 
-            val response = appFunctionManager.executeAppFunction(request)
-            val errorResponse = assertIs<ExecuteAppFunctionResponse.Error>(response)
-            val error = assertIs<AppFunctionInvalidArgumentException>(errorResponse.error)
-            assertThat(error).hasMessageThat().contains("Message body cannot be empty")
+                val response = appFunctionManager.executeAppFunction(request)
+                val errorResponse = assertIs<ExecuteAppFunctionResponse.Error>(response)
+                val error = assertIs<AppFunctionInvalidArgumentException>(errorResponse.error)
+                assertThat(error).hasMessageThat().contains("Message body cannot be empty")
+            } finally {
+                appFunctionManager.setAppFunctionEnabled(
+                    ChatAppFunctionService.FUNCTION_ID_SEND_MESSAGE,
+                    AppFunctionManager.APP_FUNCTION_STATE_DEFAULT,
+                )
+            }
         }
 
     @Test
@@ -165,5 +186,82 @@ class AppFunctionInstrumentationTest {
                         endpointDisplayName = "alice@example.com",
                     ),
                 )
+        }
+
+    @Test
+    fun testHighSensitivityFunctions_disabledByDefault() =
+        runBlocking<Unit> {
+            val highSensitivityIds =
+                listOf(
+                    ChatAppFunctionService.FUNCTION_ID_SEND_MESSAGE,
+                    ChatAppFunctionService.FUNCTION_ID_MAKE_CALL,
+                    ChatAppFunctionService.FUNCTION_ID_UPDATE_CHAT_WALLPAPER,
+                    ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
+                )
+            val functions =
+                appFunctionManager.searchAppFunctions(
+                    AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
+                )
+            val functionNames =
+                functions.filter { it.id in highSensitivityIds }.map { it.name }
+            assertThat(functionNames).hasSize(highSensitivityIds.size)
+            val states = appFunctionManager.getAppFunctionStates(functionNames)
+            for (state in states) {
+                assertThat(state.isEnabled).isFalse()
+            }
+        }
+
+    @Test
+    fun testAdvancedAgentFeatures_enableAndDisableLifecycle() =
+        runBlocking<Unit> {
+            val highSensitivityIds =
+                listOf(
+                    ChatAppFunctionService.FUNCTION_ID_SEND_MESSAGE,
+                    ChatAppFunctionService.FUNCTION_ID_MAKE_CALL,
+                    ChatAppFunctionService.FUNCTION_ID_UPDATE_CHAT_WALLPAPER,
+                    ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
+                )
+
+            try {
+                // 1. Enable batch
+                for (id in highSensitivityIds) {
+                    appFunctionManager.setAppFunctionEnabled(
+                        id,
+                        AppFunctionManager.APP_FUNCTION_STATE_ENABLED,
+                    )
+                }
+
+                val functions =
+                    appFunctionManager.searchAppFunctions(
+                        AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
+                    )
+                val functionNames =
+                    functions.filter { it.id in highSensitivityIds }.map { it.name }
+                assertThat(functionNames).hasSize(highSensitivityIds.size)
+                val states = appFunctionManager.getAppFunctionStates(functionNames)
+                for (state in states) {
+                    assertThat(state.isEnabled).isTrue()
+                }
+
+                // 2. Disable batch
+                for (id in highSensitivityIds) {
+                    appFunctionManager.setAppFunctionEnabled(
+                        id,
+                        AppFunctionManager.APP_FUNCTION_STATE_DISABLED,
+                    )
+                }
+
+                val disabledStates = appFunctionManager.getAppFunctionStates(functionNames)
+                for (state in disabledStates) {
+                    assertThat(state.isEnabled).isFalse()
+                }
+            } finally {
+                for (id in highSensitivityIds) {
+                    appFunctionManager.setAppFunctionEnabled(
+                        id,
+                        AppFunctionManager.APP_FUNCTION_STATE_DEFAULT,
+                    )
+                }
+            }
         }
 }
