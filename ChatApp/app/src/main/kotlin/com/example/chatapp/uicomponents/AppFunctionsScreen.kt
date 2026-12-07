@@ -47,11 +47,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.chatapp.AppFunctionsViewModel
+import com.example.chatapp.R
 
 /**
  * A screen that displays the list of available app functions and allows toggling their enabled state.
@@ -71,10 +73,10 @@ fun AppFunctionsScreen(
     if (showAdvancedDialog) {
         AlertDialog(
             onDismissRequest = { showAdvancedDialog = false },
-            title = { Text("Advanced AI Agent Features") },
+            title = { Text(stringResource(R.string.advanced_features_title)) },
             text = {
                 if (uiState.advancedFunctions.isEmpty()) {
-                    Text("No advanced functions available.")
+                    Text(stringResource(R.string.no_advanced_functions))
                 } else {
                     LazyColumn {
                         items(uiState.advancedFunctions) { function ->
@@ -90,7 +92,7 @@ fun AppFunctionsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showAdvancedDialog = false }) {
-                    Text("Close")
+                    Text(stringResource(R.string.close))
                 }
             },
         )
@@ -99,7 +101,7 @@ fun AppFunctionsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("App Functions Settings") },
+                title = { Text(stringResource(R.string.app_functions_settings_title)) },
                 navigationIcon = {
                     IconButton(onClick = onBackClick) {
                         Icon(
@@ -125,7 +127,7 @@ fun AppFunctionsScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "AppFunctions not supported or no functions found.",
+                    text = stringResource(R.string.no_app_functions_found),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -156,20 +158,20 @@ fun AppFunctionsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Advanced AI Agent Features",
+                                    text = stringResource(R.string.advanced_features_title),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 )
                                 Text(
-                                    text = "Tap to manage high-sensitivity capabilities",
+                                    text = stringResource(R.string.advanced_features_subtext),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
                                 )
                             }
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = "Open Advanced Features",
+                                contentDescription = stringResource(R.string.open_advanced_features),
                                 tint = MaterialTheme.colorScheme.onSecondaryContainer,
                             )
                         }
@@ -182,7 +184,7 @@ fun AppFunctionsScreen(
 
                 item {
                     Text(
-                        text = "Standard Functions",
+                        text = stringResource(R.string.standard_functions_title),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(16.dp),

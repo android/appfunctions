@@ -78,7 +78,7 @@ fun WearAppFunctionsScreen(viewModel: AppFunctionsViewModel = hiltViewModel()) {
                                     .transformedHeight(this, transformationSpec),
                             transformation = SurfaceTransformation(transformationSpec),
                         ) {
-                            Text("Advanced Features")
+                            Text(stringResource(R.string.advanced_features))
                         }
                     }
 
@@ -113,7 +113,7 @@ fun WearAppFunctionsScreen(viewModel: AppFunctionsViewModel = hiltViewModel()) {
                                     .transformedHeight(this, transformationSpec),
                             transformation = SurfaceTransformation(transformationSpec),
                         ) {
-                            Text("Standard Functions")
+                            Text(stringResource(R.string.standard_functions))
                         }
                     }
 

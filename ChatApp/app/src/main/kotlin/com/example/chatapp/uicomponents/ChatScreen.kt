@@ -54,7 +54,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarDefaults.topAppBarColors
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -79,9 +79,7 @@ import com.example.chatapp.R
 import com.example.chatapp.appfunctions.AppendDraftMessageSignature
 import com.example.chatapp.data.DisplayMessage
 import com.example.chatapp.util.linkifyString
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalAppFunctionsApi::class)
 @Composable
@@ -104,35 +102,35 @@ fun ChatScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    DisposableEffect(lifecycleOwner, viewModel) {
-        var job: kotlinx.coroutines.Job? = null
-        try {
-            if (Build.VERSION.SDK_INT >= 37) {
+    if (Build.VERSION.SDK_INT >= 37) {
+        LaunchedEffect(lifecycleOwner, viewModel) {
+            try {
                 val appFunctionManager = AppFunctionManager.getInstance(context)
                 val adapter =
                     appFunctionManager?.getHandleAppFunctionRequestAdapter<AppendDraftMessageSignature>()
                 if (appFunctionManager != null && adapter != null) {
-                    job =
-                        CoroutineScope(Dispatchers.Main).launch {
-                            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                                try {
-                                    appFunctionManager.handleAppFunction(
-                                        adapter.adapt { text ->
-                                            viewModel.appendDraft(text)
-                                            true
-                                        },
-                                    )
-                                } catch (e: Throwable) {
-                                    // Fall back gracefully if framework call is unsupported or restricted
-                                }
-                            }
+                    lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                        try {
+                            appFunctionManager.handleAppFunction(
+                                adapter.adapt { text ->
+                                    if (text.isBlank()) return@adapt false
+                                    viewModel.appendDraft(text)
+                                    true
+                                },
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            // Fall back gracefully
                         }
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Fall back gracefully
             }
-        } catch (e: Throwable) {
-            // Fall back gracefully if AppFunctionManager is unavailable
         }
-        onDispose { job?.cancel() }
     }
 
     androidx.compose.runtime.LaunchedEffect(initialDraft) {

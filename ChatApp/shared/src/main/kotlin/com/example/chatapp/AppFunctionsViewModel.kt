@@ -104,7 +104,7 @@ class AppFunctionsViewModel
                 functions
                     .map {
                         val shortName = it.id.substringAfterLast("#").substringAfterLast(".")
-                        val isDefaultOff = shortName in HIGH_SENSITIVITY_KEYWORDS
+                        val isDefaultOff = shortName in ADVANCED_FUNCTION_KEYWORDS
                         val osEnabled = statesByName[it.name]?.isEnabled ?: !isDefaultOff
                         val effectiveEnabled = overrides[it.id] ?: osEnabled
                         AppFunctionInfo(
@@ -117,7 +117,7 @@ class AppFunctionsViewModel
             val (advanced, baseline) =
                 functionInfos.partition { info ->
                     val shortName = info.id.substringAfterLast("#").substringAfterLast(".")
-                    shortName in HIGH_SENSITIVITY_KEYWORDS
+                    shortName in ADVANCED_FUNCTION_KEYWORDS
                 }
 
             return AppFunctionsUiState(
@@ -146,22 +146,18 @@ class AppFunctionsViewModel
                         } else {
                             AppFunctionManager.APP_FUNCTION_STATE_DISABLED
                         }
-                    val packageName = getApplication<Application>().packageName
-                    val functions =
-                        appFunctionManager?.searchAppFunctions(
-                            AppFunctionSearchSpec(packageNames = setOf(packageName)),
-                        ).orEmpty()
-                    val targetName = functions.find { it.id == id }?.name ?: id
-                    appFunctionManager?.setAppFunctionEnabled(targetName.toString(), newState)
-                } catch (e: Throwable) {
-                    // Gracefully catch system framework permission or state exceptions
+                    appFunctionManager?.setAppFunctionEnabled(id, newState)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    localOverrides.update { it - id }
                 }
             }
         }
 
         companion object {
-            /** High-sensitivity keywords guarded by "Advanced AI Agent Features". */
-            val HIGH_SENSITIVITY_KEYWORDS =
+            /** Structural keywords for high-sensitivity functions anchored in "Advanced AI Agent Features". */
+            val ADVANCED_FUNCTION_KEYWORDS =
                 setOf(
                     "sendMessage",
                     "makeCall",

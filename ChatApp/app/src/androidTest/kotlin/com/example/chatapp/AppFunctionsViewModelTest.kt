@@ -50,9 +50,9 @@ class AppFunctionsViewModelTest {
     @Before
     fun setUp() {
         application = ApplicationProvider.getApplicationContext()
-        viewModel = AppFunctionsViewModel(application, appFunctionManager)
         appFunctionManager = checkNotNull(AppFunctionManager.getInstance(application))
         runBlocking { awaitAppFunctionsReady() }
+        viewModel = AppFunctionsViewModel(application, appFunctionManager)
     }
 
     @After
@@ -99,10 +99,16 @@ class AppFunctionsViewModelTest {
     @Test
     fun uiState_categorizesFunctionsCorrectly() =
         runTest {
-            val state = viewModel.uiState.first()
-            assertNotNull(state.baselineFunctions)
-            assertNotNull(state.advancedFunctions)
+            val state = viewModel.uiState.first { it.functions.isNotEmpty() }
+            val baselineShortNames = state.baselineFunctions.map { it.id.substringAfterLast("#").substringAfterLast(".") }
+            val advancedShortNames = state.advancedFunctions.map { it.id.substringAfterLast("#").substringAfterLast(".") }
+
+            assertThat(baselineShortNames).containsAtLeast("searchContacts", "fetchSendMessageDetails")
+            assertThat(advancedShortNames).containsAtLeast("sendMessage", "makeCall")
+            assertThat(state.functions.size).isEqualTo(state.baselineFunctions.size + state.advancedFunctions.size)
+            assertThat(baselineShortNames).containsNoneIn(advancedShortNames)
         }
+
     /**
      * Right after boot the platform rejects AppFunctions calls until the user is unlocked, and after
      * install it indexes the app's functions asynchronously. The ViewModel makes these calls in
