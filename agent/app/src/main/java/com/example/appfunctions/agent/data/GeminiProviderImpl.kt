@@ -256,8 +256,10 @@ class GeminiProviderImpl
             val steps = jsonResponse[KEY_STEPS]?.jsonArray
 
             val status = (jsonResponse[KEY_STATUS] as? JsonPrimitive)?.contentOrNull
-            if (status != null && status !in FINISHED_STATUSES) {
-                return LlmResponse.Error(unfinishedInteractionMessage(status, steps))
+            when (status) {
+                VALUE_STATUS_INCOMPLETE -> return LlmResponse.Error(incompleteResponseMessage(steps))
+                VALUE_STATUS_FAILED, VALUE_STATUS_CANCELLED ->
+                    return LlmResponse.Error("Gemini interaction ended without a response (status: $status).")
             }
 
             val parts = mutableListOf<LlmResponsePart>()
@@ -319,24 +321,17 @@ class GeminiProviderImpl
         }
 
         /**
-         * Returns the error for an interaction that ended with [status] instead of completing or
-         * waiting for function results. A cut-off (`incomplete`) response keeps its partial text but
+         * Returns the error for a cut-off (`incomplete`) response: the partial text of its [steps], but
          * not its function calls, whose arguments may be cut off too.
          */
-        private fun unfinishedInteractionMessage(
-            status: String,
-            steps: JsonArray?,
-        ): String {
-            if (status != VALUE_STATUS_INCOMPLETE) {
-                return "Gemini interaction ended without a response (status: $status)."
-            }
+        private fun incompleteResponseMessage(steps: JsonArray?): String {
             val partialText =
                 steps
                     .orEmpty()
                     .filter { it.jsonObject[KEY_TYPE]?.jsonPrimitive?.content == VALUE_MODEL_OUTPUT }
                     .flatMap { texts(it.jsonObject[KEY_CONTENT]) }
                     .joinToString("\n")
-            val message = "Gemini's response was cut off (status: $status)."
+            val message = "Gemini's response was cut off (status: $VALUE_STATUS_INCOMPLETE)."
             return if (partialText.isEmpty()) message else "$message Partial response:\n\n$partialText"
         }
 
@@ -468,9 +463,9 @@ class GeminiProviderImpl
             private const val HEADER_API_KEY = "x-goog-api-key"
             private const val KEY_ID = "id"
             private const val KEY_STATUS = "status"
-            private const val VALUE_STATUS_COMPLETED = "completed"
-            private const val VALUE_STATUS_REQUIRES_ACTION = "requires_action"
             private const val VALUE_STATUS_INCOMPLETE = "incomplete"
+            private const val VALUE_STATUS_FAILED = "failed"
+            private const val VALUE_STATUS_CANCELLED = "cancelled"
             private const val KEY_STEPS = "steps"
             private const val KEY_CONTENT = "content"
             private const val VALUE_MODEL_OUTPUT = "model_output"
@@ -489,12 +484,6 @@ class GeminiProviderImpl
 
             /** Image formats Gemini accepts in function results. */
             private val SUPPORTED_IMAGE_MIME_TYPES = setOf("image/png", "image/jpeg", "image/webp")
-
-            /**
-             * Statuses of an interaction whose steps are complete: a final response, or function calls
-             * waiting for their results.
-             */
-            private val FINISHED_STATUSES = setOf(VALUE_STATUS_COMPLETED, VALUE_STATUS_REQUIRES_ACTION)
 
             /** Names of Gemini 1 and 2 models, which don't accept images in function results. */
             private val PRE_GEMINI_3_MODEL_NAME = Regex("^gemini-[12][.-]")

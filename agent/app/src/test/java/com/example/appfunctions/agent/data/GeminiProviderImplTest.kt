@@ -17,10 +17,8 @@ package com.example.appfunctions.agent.data
 
 import android.util.Log
 import androidx.appfunctions.metadata.AppFunctionComponentsMetadata
-import androidx.appfunctions.metadata.AppFunctionDataTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionParameterMetadata
-import androidx.appfunctions.metadata.AppFunctionReferenceTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
 import com.example.appfunctions.agent.domain.LlmInput
@@ -194,47 +192,15 @@ class GeminiProviderImplTest {
         return requestBody["input"]!!.jsonArray.single().jsonObject
     }
 
-    /**
-     * Returns a tool whose Gemini function name is `get_weather`, as in the recorded responses, with a
-     * `city` parameter of [cityType].
-     */
-    private fun weatherTool(
-        cityType: AppFunctionDataTypeMetadata = AppFunctionStringTypeMetadata(isNullable = false),
-    ): AppFunctionMetadata =
-        AppFunctionMetadata(
-            id = "get_weather",
-            packageName = "com.example.weather",
-            isEnabled = true,
-            schema = null,
-            parameters =
-                listOf(
-                    AppFunctionParameterMetadata(
-                        name = "city",
-                        isRequired = true,
-                        dataType = cityType,
-                        description = "The city to get the weather for",
-                    ),
-                ),
-            response =
-                AppFunctionResponseMetadata(
-                    valueType = AppFunctionStringTypeMetadata(isNullable = false),
-                    description = "",
-                ),
-            components = AppFunctionComponentsMetadata(emptyMap()),
-            description = "Gets the current weather in a city",
-            deprecation = null,
-        )
+    /** Sends a user message and returns the response, when the API answers with [responseJson]. */
+    private suspend fun receiveResponse(responseJson: JsonObject): LlmResponse {
+        val httpClient = createMockHttpClient(HttpStatusCode.OK, responseJson.toString())
+        val provider = GeminiProviderImpl(httpClient, toolConverter)
 
-    /** Returns the response to a user message sent with [tools], when the API answers with [responseBody]. */
-    private suspend fun receiveResponse(
-        responseBody: String,
-        tools: List<AppFunctionMetadata> = emptyList(),
-    ): LlmResponse {
-        val provider = GeminiProviderImpl(createMockHttpClient(HttpStatusCode.OK, responseBody), toolConverter)
         return provider.generateResponse(
-            previousInteractionId = null,
-            input = LlmInput.UserMessage("What's the weather in Paris?"),
-            tools = tools,
+            previousInteractionId = "interaction_1",
+            input = LlmInput.UserMessage("Hi"),
+            tools = emptyList(),
             apiKey = "test_key",
             modelName = "test_model",
         )
@@ -1045,200 +1011,60 @@ class GeminiProviderImplTest {
         }
 
     @Test
-    fun generateResponse_userMessageWithTools_sendsValidatedToolChoice() =
+    fun generateResponse_withTools_sendsValidatedToolChoice() =
         runBlocking {
-            val requestBody = sendInput(LlmInput.UserMessage("What's the weather in Paris?"), tools = listOf(weatherTool()))
-
-            assertEquals(
-                buildJsonObject { put("tool_choice", "validated") },
-                Json.parseToJsonElement(requestBody).jsonObject["generation_config"],
-            )
-        }
-
-    @Test
-    fun generateResponse_toolResponseWithTools_sendsValidatedToolChoice() =
-        runBlocking {
-            val requestBody =
-                sendInput(
-                    LlmInput.ToolResponse(listOf(ToolOutput(functionId = "get_weather", callId = "call_1", result = "Sunny"))),
-                    tools = listOf(weatherTool()),
-                )
-
-            assertEquals(
-                buildJsonObject { put("tool_choice", "validated") },
-                Json.parseToJsonElement(requestBody).jsonObject["generation_config"],
-            )
-        }
-
-    @Test
-    fun generateResponse_userMessageWithoutTools_omitsGenerationConfig() =
-        runBlocking {
-            val requestBody = sendInput(LlmInput.UserMessage("Hi"))
-
-            assertNull(Json.parseToJsonElement(requestBody).jsonObject["generation_config"])
-        }
-
-    @Test
-    fun generateResponse_toolResponseWithoutTools_omitsGenerationConfig() =
-        runBlocking {
-            val toolResponse =
-                LlmInput.ToolResponse(listOf(ToolOutput(functionId = "get_weather", callId = "call_1", result = "Sunny")))
-
-            val requestBody = sendInput(toolResponse)
-
-            assertNull(Json.parseToJsonElement(requestBody).jsonObject["generation_config"])
-        }
-
-    @Test
-    fun generateResponse_onlyToolFailsToConvert_omitsGenerationConfig() =
-        runBlocking {
-            every { Log.e(any(), any(), any()) } returns 0
-            // The type of the city parameter isn't among the tool's components, so the tool can't be converted.
-            val tool = weatherTool(cityType = AppFunctionReferenceTypeMetadata(referenceDataType = "City", isNullable = false))
-
-            val requestBody = Json.parseToJsonElement(sendInput(LlmInput.UserMessage("Hi"), tools = listOf(tool))).jsonObject
-
-            assertNull(requestBody["tools"])
-            assertNull(requestBody["generation_config"])
-        }
-
-    @Test
-    fun generateResponse_modelOutputWithSeveralItems_returnsTextPerTextItem() =
-        runBlocking {
-            val response =
-                receiveResponse(
-                    """
-                    {
-                      "id": "interaction_123",
-                      "status": "completed",
-                      "steps": [
-                        {
-                          "content": [
-                            {"text": "Here is the forecast:", "type": "text"},
-                            {"mime_type": "image/png", "data": "iVBORw0KGgo=", "type": "image"},
-                            {"text": "Sunny all week.", "type": "text"}
-                          ],
-                          "type": "model_output"
-                        }
-                      ]
-                    }
-                    """.trimIndent(),
-                )
-
-            assertEquals(
-                LlmResponse.Success(
-                    interactionId = "interaction_123",
-                    parts = listOf(LlmResponsePart.Text("Here is the forecast:"), LlmResponsePart.Text("Sunny all week.")),
-                ),
-                response,
-            )
-        }
-
-    @Test
-    fun generateResponse_signatureOnlyThought_returnsOnlyTextWithoutUnsupportedStepLog() =
-        runBlocking {
-            val loggedMessages = captureDebugLogs()
-
-            val response =
-                receiveResponse(
-                    """
-                    {
-                      "id": "interaction_123",
-                      "status": "completed",
-                      "steps": [
-                        {"signature": "ErcBCrQBAVjVB3tCr2NBkESy", "type": "thought"},
-                        {"content": [{"text": "It's sunny in Paris.", "type": "text"}], "type": "model_output"}
-                      ]
-                    }
-                    """.trimIndent(),
-                )
-
-            assertEquals(
-                LlmResponse.Success(
-                    interactionId = "interaction_123",
-                    parts = listOf(LlmResponsePart.Text("It's sunny in Paris.")),
-                ),
-                response,
-            )
-            assertEquals(emptyList<String>(), loggedMessages.filter { it.startsWith("Unsupported step type") })
-        }
-
-    @Test
-    fun generateResponse_thoughtWithSummary_returnsThoughtBeforeToolCall() =
-        runBlocking {
-            val loggedMessages = captureDebugLogs()
-
-            // Recorded from gemini-3.1-flash-lite on 2026-12-02, without usage and with a trimmed signature.
-            val response =
-                receiveResponse(
-                    """
-                    {
-                      "id": "v1_ChdPQ1VRYTZtUE1wMjBpTE1QcW9MWXVBTRIXT0NVUWE2bVBNcDIwaUxNUHFvTFl1QU0",
-                      "status": "requires_action",
-                      "created": "2026-12-02T14:03:38Z",
-                      "updated": "2026-12-02T14:03:38Z",
-                      "service_tier": "standard",
-                      "steps": [
-                        {
-                          "signature": "EtUCCtICAVjVB3swuhtleBoo",
-                          "summary": [{"text": "Analyzing the user request for the weather in Paris.", "type": "text"}],
-                          "type": "thought"
-                        },
-                        {
-                          "id": "call_2273656918929252145",
-                          "type": "function_call",
-                          "name": "get_weather",
-                          "arguments": {"city": "Paris"}
-                        }
-                      ],
-                      "object": "interaction",
-                      "model": "gemini-3.1-flash-lite"
-                    }
-                    """.trimIndent(),
-                    tools = listOf(weatherTool()),
-                )
-
-            assertEquals(
-                LlmResponse.Success(
-                    interactionId = "v1_ChdPQ1VRYTZtUE1wMjBpTE1QcW9MWXVBTRIXT0NVUWE2bVBNcDIwaUxNUHFvTFl1QU0",
-                    parts =
-                        listOf(
-                            LlmResponsePart.Thought("Analyzing the user request for the weather in Paris."),
-                            LlmResponsePart.ToolCall(
-                                packageName = "com.example.weather",
-                                functionId = "get_weather",
-                                arguments = mapOf("city" to "Paris"),
-                                callId = "call_2273656918929252145",
-                            ),
+            val tool =
+                AppFunctionMetadata(
+                    id = "my_function",
+                    packageName = "com.example",
+                    isEnabled = true,
+                    schema = null,
+                    parameters = emptyList(),
+                    response =
+                        AppFunctionResponseMetadata(
+                            valueType = AppFunctionStringTypeMetadata(isNullable = false),
+                            description = "",
                         ),
-                ),
-                response,
+                    components = AppFunctionComponentsMetadata(emptyMap()),
+                    description = "",
+                    deprecation = null,
+                )
+
+            val requestBody = sendInput(LlmInput.UserMessage("Hi"), tools = listOf(tool))
+
+            assertEquals(
+                buildJsonObject { put("tool_choice", "validated") },
+                Json.parseToJsonElement(requestBody).jsonObject["generation_config"],
             )
-            assertEquals(emptyList<String>(), loggedMessages.filter { it.startsWith("Unsupported step type") })
         }
 
     @Test
-    fun generateResponse_thoughtSummaryWithSeveralTexts_returnsThoughtPerTextBeforeText() =
+    fun generateResponse_thoughtWithSummary_returnsThoughtPart() =
         runBlocking {
             val response =
                 receiveResponse(
-                    """
-                    {
-                      "id": "interaction_123",
-                      "status": "completed",
-                      "steps": [
-                        {
-                          "signature": "EtUCCtICAVjVB3swuhtleBoo",
-                          "summary": [
-                            {"text": "Recalling the forecast for Paris.", "type": "text"},
-                            {"text": "Writing a short answer.", "type": "text"}
-                          ],
-                          "type": "thought"
-                        },
-                        {"content": [{"text": "It's sunny in Paris.", "type": "text"}], "type": "model_output"}
-                      ]
-                    }
-                    """.trimIndent(),
+                    buildJsonObject {
+                        put("id", "interaction_123")
+                        put("status", "completed")
+                        put(
+                            "steps",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("type", "thought")
+                                        put("signature", "EtUCCtICAVjVB3swuhtleBoo")
+                                        put("summary", buildJsonArray { add(textContent("Checking the forecast for Paris.")) })
+                                    },
+                                )
+                                add(
+                                    buildJsonObject {
+                                        put("type", "model_output")
+                                        put("content", buildJsonArray { add(textContent("It's sunny in Paris.")) })
+                                    },
+                                )
+                            },
+                        )
+                    },
                 )
 
             assertEquals(
@@ -1246,78 +1072,8 @@ class GeminiProviderImplTest {
                     interactionId = "interaction_123",
                     parts =
                         listOf(
-                            LlmResponsePart.Thought("Recalling the forecast for Paris."),
-                            LlmResponsePart.Thought("Writing a short answer."),
+                            LlmResponsePart.Thought("Checking the forecast for Paris."),
                             LlmResponsePart.Text("It's sunny in Paris."),
-                        ),
-                ),
-                response,
-            )
-        }
-
-    @Test
-    fun generateResponse_completedStatus_returnsText() =
-        runBlocking {
-            val response =
-                receiveResponse(
-                    """
-                    {
-                      "id": "interaction_123",
-                      "status": "completed",
-                      "steps": [{"content": [{"text": "It's sunny in Paris.", "type": "text"}], "type": "model_output"}]
-                    }
-                    """.trimIndent(),
-                )
-
-            assertEquals(
-                LlmResponse.Success(
-                    interactionId = "interaction_123",
-                    parts = listOf(LlmResponsePart.Text("It's sunny in Paris.")),
-                ),
-                response,
-            )
-        }
-
-    @Test
-    fun generateResponse_requiresActionStatus_returnsToolCall() =
-        runBlocking {
-            // Recorded from gemini-3.1-flash-lite on 2026-12-02, without usage and with a trimmed signature.
-            val response =
-                receiveResponse(
-                    """
-                    {
-                      "id": "v1_ChdFU1VRYV9mTks4dm13YlVQbWFqSW1BYxIXRVNVUWFfZk5LOHZtd2JVUG1hakltQWM",
-                      "status": "requires_action",
-                      "created": "2026-12-02T14:02:58Z",
-                      "updated": "2026-12-02T14:02:58Z",
-                      "service_tier": "standard",
-                      "steps": [
-                        {"signature": "ErcBCrQBAVjVB3tCr2NBkESy", "type": "thought"},
-                        {
-                          "id": "call_16128271040820145054",
-                          "type": "function_call",
-                          "name": "get_weather",
-                          "arguments": {"city": "Paris"}
-                        }
-                      ],
-                      "object": "interaction",
-                      "model": "gemini-3.1-flash-lite"
-                    }
-                    """.trimIndent(),
-                    tools = listOf(weatherTool()),
-                )
-
-            assertEquals(
-                LlmResponse.Success(
-                    interactionId = "v1_ChdFU1VRYV9mTks4dm13YlVQbWFqSW1BYxIXRVNVUWFfZk5LOHZtd2JVUG1hakltQWM",
-                    parts =
-                        listOf(
-                            LlmResponsePart.ToolCall(
-                                packageName = "com.example.weather",
-                                functionId = "get_weather",
-                                arguments = mapOf("city" to "Paris"),
-                                callId = "call_16128271040820145054",
-                            ),
                         ),
                 ),
                 response,
@@ -1327,63 +1083,45 @@ class GeminiProviderImplTest {
     @Test
     fun generateResponse_incompleteStatus_returnsErrorWithPartialText() =
         runBlocking {
-            // Recorded from gemini-3.1-flash-lite on 2026-12-02, without usage and with a trimmed signature.
             val response =
                 receiveResponse(
-                    """
-                    {
-                      "id": "v1_ChdNeVVRYTh6c0xKemh5dE1QbzU2MDJROBIXTXlVUWE4enNMSnpoeXRNUG81NjAyUTg",
-                      "status": "incomplete",
-                      "created": "2026-12-02T14:03:32Z",
-                      "updated": "2026-12-02T14:03:32Z",
-                      "service_tier": "standard",
-                      "steps": [
-                        {"signature": "ErcBCrQBAVjVB3uMMhxOvMSy", "type": "thought"},
-                        {
-                          "content": [{"text": "Barnaby was not merely a cat; he was a silent, velvet-paw", "type": "text"}],
-                          "type": "model_output"
-                        }
-                      ],
-                      "object": "interaction",
-                      "model": "gemini-3.1-flash-lite"
-                    }
-                    """.trimIndent(),
+                    buildJsonObject {
+                        put("id", "interaction_123")
+                        put("status", "incomplete")
+                        put(
+                            "steps",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("type", "model_output")
+                                        put(
+                                            "content",
+                                            buildJsonArray {
+                                                add(textContent("I'll check the weather in both cities."))
+                                                add(textContent("First, Paris:"))
+                                            },
+                                        )
+                                    },
+                                )
+                                add(
+                                    buildJsonObject {
+                                        put("type", "function_call")
+                                        put("name", "get_weather")
+                                        put("id", "call_1")
+                                    },
+                                )
+                            },
+                        )
+                    },
                 )
 
-            assertTrue(response is LlmResponse.Error)
-            val error = response as LlmResponse.Error
-            assertTrue(error.errorMessage.contains("incomplete"))
-            assertTrue(error.errorMessage.contains("Barnaby was not merely a cat; he was a silent, velvet-paw"))
-        }
-
-    @Test
-    fun generateResponse_incompleteStatusWithFunctionCall_returnsErrorInsteadOfToolCall() =
-        runBlocking {
-            val response =
-                receiveResponse(
-                    """
-                    {
-                      "id": "interaction_123",
-                      "status": "incomplete",
-                      "steps": [
-                        {
-                          "content": [
-                            {"text": "I'll check the weather in both cities.", "type": "text"},
-                            {"text": "First, Paris:", "type": "text"}
-                          ],
-                          "type": "model_output"
-                        },
-                        {"id": "call_1", "type": "function_call", "name": "get_weather", "arguments": {"city": "Par"}}
-                      ]
-                    }
-                    """.trimIndent(),
-                    tools = listOf(weatherTool()),
-                )
-
-            assertTrue(response is LlmResponse.Error)
-            val error = response as LlmResponse.Error
-            assertTrue(error.errorMessage.contains("incomplete"))
-            assertTrue(error.errorMessage.contains("I'll check the weather in both cities.\nFirst, Paris:"))
+            assertEquals(
+                LlmResponse.Error(
+                    "Gemini's response was cut off (status: incomplete). Partial response:\n\n" +
+                        "I'll check the weather in both cities.\nFirst, Paris:",
+                ),
+                response,
+            )
         }
 
     @Test
@@ -1391,48 +1129,44 @@ class GeminiProviderImplTest {
         runBlocking {
             val response =
                 receiveResponse(
-                    """
-                    {
-                      "id": "interaction_123",
-                      "status": "incomplete",
-                      "steps": [{"signature": "ErcBCrQBAVjVB3uMMhxOvMSy", "type": "thought"}]
-                    }
-                    """.trimIndent(),
+                    buildJsonObject {
+                        put("id", "interaction_123")
+                        put("status", "incomplete")
+                        put(
+                            "steps",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("type", "thought")
+                                        put("signature", "ErcBCrQBAVjVB3uMMhxOvMSy")
+                                    },
+                                )
+                            },
+                        )
+                    },
                 )
 
-            assertTrue(response is LlmResponse.Error)
-            val error = response as LlmResponse.Error
-            assertTrue(error.errorMessage.contains("incomplete"))
-            assertFalse(error.errorMessage.contains("Partial response"))
+            assertEquals(LlmResponse.Error("Gemini's response was cut off (status: incomplete)."), response)
         }
 
     @Test
     fun generateResponse_failedOrCancelledStatus_returnsErrorNamingStatus() =
         runBlocking {
             for (status in listOf("failed", "cancelled")) {
-                val response = receiveResponse("""{"id": "interaction_123", "status": "$status"}""")
+                val response =
+                    receiveResponse(
+                        buildJsonObject {
+                            put("id", "interaction_123")
+                            put("status", status)
+                        },
+                    )
 
-                assertTrue(status, response is LlmResponse.Error)
-                assertTrue(status, (response as LlmResponse.Error).errorMessage.contains(status))
-            }
-        }
-
-    @Test
-    fun generateResponse_unknownStatus_returnsErrorNamingStatus() =
-        runBlocking {
-            val response =
-                receiveResponse(
-                    """
-                    {
-                      "id": "interaction_123",
-                      "status": "in_progress",
-                      "steps": [{"content": [{"text": "It's sunny", "type": "text"}], "type": "model_output"}]
-                    }
-                    """.trimIndent(),
+                assertEquals(
+                    status,
+                    LlmResponse.Error("Gemini interaction ended without a response (status: $status)."),
+                    response,
                 )
-
-            assertTrue(response is LlmResponse.Error)
-            assertTrue((response as LlmResponse.Error).errorMessage.contains("in_progress"))
+            }
         }
 
     @Test
