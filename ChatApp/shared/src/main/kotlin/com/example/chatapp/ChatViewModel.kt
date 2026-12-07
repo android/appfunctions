@@ -67,6 +67,8 @@ data class ChatbotUiState(
     val botMessageState: BotMessageState = BotMessageState.WaitingForMessage,
     /** Optional path to a custom wallpaper image for this chat. */
     val wallpaperPath: String? = null,
+    /** The active draft message text in the input bar. */
+    val draftText: String = "",
 )
 
 @HiltViewModel(assistedFactory = ChatViewModel.Factory::class)
@@ -110,6 +112,17 @@ class ChatViewModel
                 wallpaperRepository.getWallpaper(recipientId).collect { path ->
                     _uiState.update { it.copy(wallpaperPath = path) }
                 }
+            }
+        }
+
+        fun updateDraft(text: String) {
+            _uiState.update { it.copy(draftText = text) }
+        }
+
+        fun appendDraft(text: String) {
+            _uiState.update { current ->
+                val newDraft = if (current.draftText.isBlank()) text else "${current.draftText} $text"
+                current.copy(draftText = newDraft)
             }
         }
 

@@ -15,6 +15,9 @@
  */
 package com.example.chatapp.uicomponents
 
+import android.os.Build
+import androidx.appfunctions.AppFunctionManager
+import androidx.appfunctions.ExperimentalAppFunctionsApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,30 +54,34 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarDefaults.topAppBarColors
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import com.example.chatapp.BotMessageState
 import com.example.chatapp.ChatViewModel
 import com.example.chatapp.InputBar
 import com.example.chatapp.R
+import com.example.chatapp.appfunctions.AppendDraftMessageSignature
 import com.example.chatapp.data.DisplayMessage
 import com.example.chatapp.util.linkifyString
+import kotlinx.coroutines.CancellationException
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalAppFunctionsApi::class)
 @Composable
 fun ChatScreen(
     recipientId: String,
@@ -92,7 +99,45 @@ fun ChatScreen(
     val topAppBarState = rememberTopAppBarState()
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior(topAppBarState)
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    var message by rememberSaveable { mutableStateOf(initialDraft.orEmpty()) }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    if (Build.VERSION.SDK_INT >= 37) {
+        LaunchedEffect(lifecycleOwner, viewModel) {
+            try {
+                val appFunctionManager = AppFunctionManager.getInstance(context)
+                val adapter =
+                    appFunctionManager?.getHandleAppFunctionRequestAdapter<AppendDraftMessageSignature>()
+                if (appFunctionManager != null && adapter != null) {
+                    lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                        try {
+                            appFunctionManager.handleAppFunction(
+                                adapter.adapt { text ->
+                                    if (text.isBlank()) return@adapt false
+                                    viewModel.appendDraft(text)
+                                    true
+                                },
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            // Fall back gracefully
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Fall back gracefully
+            }
+        }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(initialDraft) {
+        if (!initialDraft.isNullOrEmpty() && uiState.draftText.isEmpty()) {
+            viewModel.updateDraft(initialDraft)
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         uiState.wallpaperPath?.let { path ->
@@ -151,14 +196,14 @@ fun ChatScreen(
             },
             bottomBar = {
                 InputBar(
-                    value = message,
+                    value = uiState.draftText,
                     placeholder = stringResource(R.string.input_placeholder),
                     onInputChanged = {
-                        message = it
+                        viewModel.updateDraft(it)
                     },
                     onSendClick = { uris ->
-                        viewModel.sendMessage(message, uris)
-                        message = ""
+                        viewModel.sendMessage(uiState.draftText, uris)
+                        viewModel.updateDraft("")
                     },
                     sendEnabled = uiState.botMessageState !is BotMessageState.Generating,
                     modifier =
