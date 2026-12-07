@@ -192,6 +192,20 @@ class GeminiProviderImplTest {
         return requestBody["input"]!!.jsonArray.single().jsonObject
     }
 
+    /** Sends a user message and returns the response, when the API answers with [responseJson]. */
+    private suspend fun receiveResponse(responseJson: JsonObject): LlmResponse {
+        val httpClient = createMockHttpClient(HttpStatusCode.OK, responseJson.toString())
+        val provider = GeminiProviderImpl(httpClient, toolConverter)
+
+        return provider.generateResponse(
+            previousInteractionId = "interaction_1",
+            input = LlmInput.UserMessage("Hi"),
+            tools = emptyList(),
+            apiKey = "test_key",
+            modelName = "test_model",
+        )
+    }
+
     /** Captures the messages logged with [Log.d] from now on. */
     private fun captureDebugLogs(): List<String> {
         val messages = mutableListOf<String>()
@@ -994,6 +1008,165 @@ class GeminiProviderImplTest {
             val requestBody = sendInput(LlmInput.UserMessage("Create a note"), tools = listOf(tool))
 
             assertEquals(Json.parseToJsonElement(requestBody), loggedRequestBody(loggedMessages))
+        }
+
+    @Test
+    fun generateResponse_withTools_sendsValidatedToolChoice() =
+        runBlocking {
+            val tool =
+                AppFunctionMetadata(
+                    id = "my_function",
+                    packageName = "com.example",
+                    isEnabled = true,
+                    schema = null,
+                    parameters = emptyList(),
+                    response =
+                        AppFunctionResponseMetadata(
+                            valueType = AppFunctionStringTypeMetadata(isNullable = false),
+                            description = "",
+                        ),
+                    components = AppFunctionComponentsMetadata(emptyMap()),
+                    description = "",
+                    deprecation = null,
+                )
+
+            val requestBody = sendInput(LlmInput.UserMessage("Hi"), tools = listOf(tool))
+
+            assertEquals(
+                buildJsonObject { put("tool_choice", "validated") },
+                Json.parseToJsonElement(requestBody).jsonObject["generation_config"],
+            )
+        }
+
+    @Test
+    fun generateResponse_thoughtWithSummary_returnsThoughtPart() =
+        runBlocking {
+            val response =
+                receiveResponse(
+                    buildJsonObject {
+                        put("id", "interaction_123")
+                        put("status", "completed")
+                        put(
+                            "steps",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("type", "thought")
+                                        put("signature", "EtUCCtICAVjVB3swuhtleBoo")
+                                        put("summary", buildJsonArray { add(textContent("Checking the forecast for Paris.")) })
+                                    },
+                                )
+                                add(
+                                    buildJsonObject {
+                                        put("type", "model_output")
+                                        put("content", buildJsonArray { add(textContent("It's sunny in Paris.")) })
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+
+            assertEquals(
+                LlmResponse.Success(
+                    interactionId = "interaction_123",
+                    parts =
+                        listOf(
+                            LlmResponsePart.Thought("Checking the forecast for Paris."),
+                            LlmResponsePart.Text("It's sunny in Paris."),
+                        ),
+                ),
+                response,
+            )
+        }
+
+    @Test
+    fun generateResponse_incompleteStatus_returnsErrorWithPartialText() =
+        runBlocking {
+            val response =
+                receiveResponse(
+                    buildJsonObject {
+                        put("id", "interaction_123")
+                        put("status", "incomplete")
+                        put(
+                            "steps",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("type", "model_output")
+                                        put(
+                                            "content",
+                                            buildJsonArray {
+                                                add(textContent("I'll check the weather in both cities."))
+                                                add(textContent("First, Paris:"))
+                                            },
+                                        )
+                                    },
+                                )
+                                add(
+                                    buildJsonObject {
+                                        put("type", "function_call")
+                                        put("name", "get_weather")
+                                        put("id", "call_1")
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+
+            assertEquals(
+                LlmResponse.Error(
+                    "Gemini's response was cut off (status: incomplete). Partial response:\n\n" +
+                        "I'll check the weather in both cities.\nFirst, Paris:",
+                ),
+                response,
+            )
+        }
+
+    @Test
+    fun generateResponse_incompleteStatusWithoutText_returnsErrorWithoutPartialResponse() =
+        runBlocking {
+            val response =
+                receiveResponse(
+                    buildJsonObject {
+                        put("id", "interaction_123")
+                        put("status", "incomplete")
+                        put(
+                            "steps",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("type", "thought")
+                                        put("signature", "ErcBCrQBAVjVB3uMMhxOvMSy")
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+
+            assertEquals(LlmResponse.Error("Gemini's response was cut off (status: incomplete)."), response)
+        }
+
+    @Test
+    fun generateResponse_failedOrCancelledStatus_returnsErrorNamingStatus() =
+        runBlocking {
+            for (status in listOf("failed", "cancelled")) {
+                val response =
+                    receiveResponse(
+                        buildJsonObject {
+                            put("id", "interaction_123")
+                            put("status", status)
+                        },
+                    )
+
+                assertEquals(
+                    status,
+                    LlmResponse.Error("Gemini interaction ended without a response (status: $status)."),
+                    response,
+                )
+            }
         }
 
     @Test
