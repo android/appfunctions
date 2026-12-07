@@ -25,8 +25,10 @@ import com.example.appfunctions.agent.data.SettingsRepository
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
 import com.example.appfunctions.agent.data.db.entities.MessageRole
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
+import com.example.appfunctions.agent.domain.ActiveLiveSession
 import com.example.appfunctions.agent.domain.AgentOrchestrator
 import com.example.appfunctions.agent.domain.AgentStatus
+import com.example.appfunctions.agent.domain.LiveAgentOrchestrator
 import com.example.appfunctions.agent.domain.LlmProviderFactory
 import com.example.appfunctions.agent.domain.appfunction.AppInfo
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsParams
@@ -35,9 +37,12 @@ import com.example.appfunctions.agent.domain.appfunction.GetInstalledAppsUseCase
 import com.example.appfunctions.agent.domain.chat.GetChatHistoryUseCase
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
+import com.example.appfunctions.agent.domain.live.CheckAudioPermissionUseCase
+import com.example.appfunctions.agent.domain.live.CheckVoiceServiceActiveUseCase
 import com.example.appfunctions.agent.domain.pendingintent.ConsumePendingIntentUseCase
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
 import com.example.appfunctions.agent.domain.pendingintent.ObserveActivePendingIntentsUseCase
+import com.example.appfunctions.agent.domain.resolveDefaultModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -60,6 +65,9 @@ class AgentDemoViewModel
         private val manageThreadsUseCase: ManageThreadsUseCase,
         private val sendMessageUseCase: SendMessageUseCase,
         private val agentOrchestrator: AgentOrchestrator,
+        private val liveAgentOrchestrator: LiveAgentOrchestrator,
+        private val checkAudioPermissionUseCase: CheckAudioPermissionUseCase,
+        private val checkVoiceServiceActiveUseCase: CheckVoiceServiceActiveUseCase,
         private val settingsRepository: SettingsRepository,
         private val llmProviderFactory: LlmProviderFactory,
         private val observeActivePendingIntentsUseCase: ObserveActivePendingIntentsUseCase,
@@ -72,24 +80,34 @@ class AgentDemoViewModel
         val uiState: StateFlow<AgentUiState> = _uiState.asStateFlow()
 
         private val installedApps = MutableStateFlow<List<AppInfo>>(emptyList())
-        private val availableModels = MutableStateFlow<List<LlmModel>>(emptyList())
+        private val modelChoices = MutableStateFlow(ModelChoices())
+        private val liveSetupPrompt = MutableStateFlow<LiveSetupPrompt?>(null)
 
         private var observationJob: Job? = null
+        private var createLiveThreadJob: Job? = null
 
         init {
             viewModelScope.launch {
                 settingsRepository.geminiApiKey.collectLatest { geminiApiKey ->
-                    val models =
-                        LlmProviderName.entries.flatMap { providerName ->
+                    val choicesByProvider =
+                        LlmProviderName.entries.map { providerName ->
                             val apiKey =
                                 when (providerName) {
                                     LlmProviderName.GEMINI -> geminiApiKey
                                 }
-                            llmProviderFactory.getProvider(providerName).getAvailableModels(apiKey)
+                            val provider = llmProviderFactory.getProvider(providerName)
+                            val models = provider.getAvailableModels(apiKey)
+                            ModelChoices(models, provider.resolveDefaultModel(models))
                         }
-                    availableModels.value = models
-                    if (models.isNotEmpty() && manageThreadsUseCase.getThreads().first().isEmpty()) {
-                        createAndSelectThread(models.first())
+                    val choices =
+                        ModelChoices(
+                            availableModels = choicesByProvider.flatMap { it.availableModels },
+                            defaultModel = choicesByProvider.firstNotNullOfOrNull { it.defaultModel },
+                        )
+                    modelChoices.value = choices
+                    val defaultModel = choices.defaultModel
+                    if (defaultModel != null && manageThreadsUseCase.getThreads().first().isEmpty()) {
+                        createAndSelectThread(defaultModel)
                     }
                 }
             }
@@ -124,50 +142,87 @@ class AgentDemoViewModel
                         manageThreadsUseCase.getThreads(),
                         settingsRepository.selectedProvider,
                         agentOrchestrator.status,
-                    ) { threads, provider, status ->
-                        Triple(threads, provider, status)
+                        liveAgentOrchestrator.activeSession,
+                    ) { threads, provider, status, activeLiveSession ->
+                        AgentStatusSnapshot(threads, provider, status, activeLiveSession)
                     },
                     savedStateHandle.getStateFlow<String?>(MainActivity.ARG_THREAD_ID, null),
                     installedApps,
-                    availableModels,
+                    modelChoices,
+                    liveSetupPrompt,
                 ) {
-                        (threads, provider, status),
+                        snapshot,
                         targetThreadId,
                         apps,
-                        models,
+                        choices,
+                        setupPrompt,
                     ->
-                    ThreadConfig(threads, provider, status, targetThreadId, apps, models)
+                    ThreadConfig(
+                        threads = snapshot.threads,
+                        provider = snapshot.provider,
+                        status = snapshot.status,
+                        activeLiveSession = snapshot.activeLiveSession,
+                        targetThreadId = targetThreadId,
+                        installedApps = apps,
+                        modelChoices = choices,
+                        liveSetupPrompt = setupPrompt,
+                    )
                 }
-                    .collectLatest { (threads, _, status, targetThreadId, apps, models) ->
+                    .collectLatest { config ->
                         val currentThread =
-                            threads.find { it.threadId == targetThreadId } ?: threads.firstOrNull()
+                            config.threads.find { it.threadId == config.targetThreadId }
+                                ?: config.threads.firstOrNull()
 
                         val previousThreadId =
                             (_uiState.value as? AgentUiState.Loaded)?.currentThread?.threadId
 
+                        val activeLiveSession = config.activeLiveSession
+                        val liveStatusForCurrentThread =
+                            if (
+                                currentThread != null &&
+                                activeLiveSession?.threadId == currentThread.threadId
+                            ) {
+                                activeLiveSession.status
+                            } else {
+                                null
+                            }
+                        val isAnotherThreadLiveBusy =
+                            activeLiveSession != null &&
+                                activeLiveSession.threadId != currentThread?.threadId
+
                         val currentLoadedState = _uiState.value as? AgentUiState.Loaded
+                        val isCurrentThreadLive =
+                            currentThread != null &&
+                                currentThread.llmModel ==
+                                llmProviderFactory
+                                    .getLiveProvider(currentThread.llmModel.providerName)
+                                    .liveModel
                         _uiState.value =
                             AgentUiState.Loaded(
                                 currentThread = currentThread,
+                                isCurrentThreadLive = isCurrentThreadLive,
                                 messages =
-                                    if (currentThread != null) {
+                                    if (currentThread != null && currentThread.threadId == previousThreadId) {
                                         currentLoadedState?.messages ?: emptyList()
                                     } else {
                                         emptyList()
                                     },
-                                status = status,
-                                threads = threads,
+                                status = config.status,
+                                liveStatus = liveStatusForCurrentThread,
+                                isAnotherThreadLiveBusy = isAnotherThreadLiveBusy,
+                                liveSetupPrompt = config.liveSetupPrompt,
+                                threads = config.threads,
                                 activePendingActionIds =
                                     currentLoadedState?.activePendingActionIds ?: emptySet(),
-                                installedApps = apps,
-                                availableModels = models,
+                                installedApps = config.installedApps,
+                                availableModels = config.modelChoices.availableModels,
+                                defaultModel = config.modelChoices.defaultModel,
                             )
 
                         if (currentThread == null) {
                             observationJob?.cancel()
                             observationJob = null
                         } else if (observationJob == null || previousThreadId != currentThread.threadId) {
-                            // Start observing messages for the current thread if not already doing so
                             observationJob?.cancel()
                             observationJob =
                                 viewModelScope.launch {
@@ -196,7 +251,10 @@ class AgentDemoViewModel
             val currentState = _uiState.value
             when (event) {
                 is AgentUiEvent.OnSendMessage -> {
-                    val currentThread = (currentState as? AgentUiState.Loaded)?.currentThread
+                    val currentThread =
+                        (currentState as? AgentUiState.Loaded)
+                            ?.takeUnless { it.isCurrentThreadLive }
+                            ?.currentThread
                     if (currentThread != null) {
                         viewModelScope.launch {
                             sendMessageUseCase(
@@ -213,7 +271,7 @@ class AgentDemoViewModel
                     if (currentState is AgentUiState.Loaded) {
                         viewModelScope.launch {
                             val currentThread = currentState.currentThread
-                            if (currentThread != null) {
+                            if (currentThread != null && !currentState.isCurrentThreadLive) {
                                 manageThreadsUseCase.updateThreadModel(
                                     currentThread.threadId,
                                     event.model,
@@ -236,20 +294,146 @@ class AgentDemoViewModel
                         launchPendingIntentUseCase(pendingIntent)
                     }
                 }
+                is AgentUiEvent.OnStartLiveSession -> {
+                    tryStartLiveSession(event.targetPackageName)
+                }
+                is AgentUiEvent.OnLiveSessionLaunchResult -> {
+                    val pendingThreadId =
+                        savedStateHandle.get<String?>(KEY_PENDING_LAUNCH_THREAD_ID)
+                    val previousThreadId =
+                        savedStateHandle.get<String?>(KEY_PREVIOUS_THREAD_ID)
+                    clearPendingLaunchThread()
+                    if (event.isLaunched) {
+                        liveSetupPrompt.value = null
+                    } else {
+                        savedStateHandle[MainActivity.ARG_THREAD_ID] = previousThreadId
+                        if (pendingThreadId != null) {
+                            viewModelScope.launch {
+                                manageThreadsUseCase.deleteThread(pendingThreadId)
+                            }
+                        }
+                        liveSetupPrompt.value = LiveSetupPrompt.AssistLaunchFailed
+                    }
+                }
+                is AgentUiEvent.OnAudioPermissionResult -> {
+                    val pendingTarget =
+                        savedStateHandle.get<String?>(KEY_PENDING_LIVE_TARGET_PACKAGE)
+                    if (event.isGranted) {
+                        liveSetupPrompt.value = null
+                        tryStartLiveSession(pendingTarget)
+                    } else {
+                        clearPendingLiveTarget()
+                        liveSetupPrompt.value = LiveSetupPrompt.AudioPermissionDenied
+                    }
+                }
+                AgentUiEvent.OnAssistantSettingsReturned -> {
+                    val pendingTarget =
+                        savedStateHandle.get<String?>(KEY_PENDING_LIVE_TARGET_PACKAGE)
+                    clearPendingLiveTarget()
+                    if (checkVoiceServiceActiveUseCase()) {
+                        launchNewLiveSession(pendingTarget)
+                    } else {
+                        liveSetupPrompt.value = LiveSetupPrompt.AssistantNotSelected
+                    }
+                }
+                AgentUiEvent.OnAssistantSettingsUnavailable -> {
+                    clearPendingLiveTarget()
+                    liveSetupPrompt.value = LiveSetupPrompt.AssistantSettingsUnavailable
+                }
+                AgentUiEvent.OnDismissLiveSetupPrompt -> {
+                    clearPendingLiveTarget()
+                    liveSetupPrompt.value = null
+                }
             }
+        }
+
+        private fun tryStartLiveSession(targetPackageName: String?) {
+            if (
+                liveAgentOrchestrator.activeSession.value != null ||
+                agentOrchestrator.status.value != AgentStatus.Idle
+            ) {
+                return
+            }
+            if (!checkAudioPermissionUseCase()) {
+                savedStateHandle[KEY_PENDING_LIVE_TARGET_PACKAGE] = targetPackageName
+                liveSetupPrompt.value = LiveSetupPrompt.RequestAudioPermission(targetPackageName)
+                return
+            }
+            if (!checkVoiceServiceActiveUseCase()) {
+                savedStateHandle[KEY_PENDING_LIVE_TARGET_PACKAGE] = targetPackageName
+                liveSetupPrompt.value = LiveSetupPrompt.SelectDigitalAssistant(targetPackageName)
+                return
+            }
+            clearPendingLiveTarget()
+            launchNewLiveSession(targetPackageName)
+        }
+
+        private fun launchNewLiveSession(targetPackageName: String?) {
+            if (
+                createLiveThreadJob?.isActive == true ||
+                savedStateHandle.get<String?>(KEY_PENDING_LAUNCH_THREAD_ID) != null
+            ) {
+                return
+            }
+            createLiveThreadJob =
+                viewModelScope.launch {
+                    val previousThreadId =
+                        (_uiState.value as? AgentUiState.Loaded)?.currentThread?.threadId
+                    val selectedProvider = settingsRepository.selectedProvider.first()
+                    val liveModel = llmProviderFactory.getLiveProvider(selectedProvider).liveModel
+                    val liveThreadId = manageThreadsUseCase.createThread(liveModel)
+                    savedStateHandle[KEY_PENDING_LAUNCH_THREAD_ID] = liveThreadId
+                    savedStateHandle[KEY_PREVIOUS_THREAD_ID] = previousThreadId
+                    savedStateHandle[MainActivity.ARG_THREAD_ID] = liveThreadId
+                    liveSetupPrompt.value =
+                        LiveSetupPrompt.LaunchAssistSession(
+                            threadId = liveThreadId,
+                            targetPackageName = targetPackageName,
+                        )
+                }
+        }
+
+        private fun clearPendingLiveTarget() {
+            savedStateHandle.remove<String?>(KEY_PENDING_LIVE_TARGET_PACKAGE)
+        }
+
+        private fun clearPendingLaunchThread() {
+            savedStateHandle.remove<String?>(KEY_PENDING_LAUNCH_THREAD_ID)
+            savedStateHandle.remove<String?>(KEY_PREVIOUS_THREAD_ID)
         }
 
         private suspend fun createAndSelectThread(llmModel: LlmModel) {
             val threadId = manageThreadsUseCase.createThread(llmModel)
             savedStateHandle[MainActivity.ARG_THREAD_ID] = threadId
         }
+
+        private companion object {
+            const val KEY_PENDING_LIVE_TARGET_PACKAGE = "pending_live_target_package"
+            const val KEY_PENDING_LAUNCH_THREAD_ID = "pending_launch_live_thread_id"
+            const val KEY_PREVIOUS_THREAD_ID = "previous_thread_id_before_live"
+        }
     }
+
+private data class AgentStatusSnapshot(
+    val threads: List<ThreadEntity>,
+    val provider: LlmProviderName,
+    val status: AgentStatus,
+    val activeLiveSession: ActiveLiveSession?,
+)
 
 private data class ThreadConfig(
     val threads: List<ThreadEntity>,
     val provider: LlmProviderName,
     val status: AgentStatus,
+    val activeLiveSession: ActiveLiveSession?,
     val targetThreadId: String?,
     val installedApps: List<AppInfo>,
-    val availableModels: List<LlmModel>,
+    val modelChoices: ModelChoices,
+    val liveSetupPrompt: LiveSetupPrompt?,
+)
+
+/** The models the picker offers, and the default model among them for new threads. */
+private data class ModelChoices(
+    val availableModels: List<LlmModel> = emptyList(),
+    val defaultModel: LlmModel? = null,
 )

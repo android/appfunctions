@@ -62,6 +62,13 @@ class AppFunctionsViewModelTest {
         }
     }
 
+    @After
+    fun tearDown() {
+        if (::viewModel.isInitialized) {
+            runBlocking { viewModel.viewModelScope.coroutineContext.job.cancelAndJoin() }
+        }
+    }
+
     @Test
     fun uiState_isInitiallyEmptyOrPopulated() =
         runTest {
