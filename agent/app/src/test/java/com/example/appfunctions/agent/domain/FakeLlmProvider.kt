@@ -20,20 +20,16 @@ import com.example.appfunctions.agent.data.ServiceTier
 
 class FakeLlmProvider : LlmProvider {
     override var defaultModelName: String? = null
-    var toolSearchSupported: Boolean = false
     var responseToReturn: LlmResponse = LlmResponse.Error("Default fake error")
     private val enqueuedResponses = mutableListOf<LlmResponse>()
     var capturedPreviousInteractionId: String? = null
     var capturedInput: String? = null
     var capturedTools: List<AppFunctionMetadata>? = null
-    var capturedDeferredTools: List<AppFunctionMetadata>? = null
     var capturedToolOutputs: List<ToolOutput>? = null
 
     fun enqueueResponse(response: LlmResponse) {
         enqueuedResponses.add(response)
     }
-
-    override fun supportsToolSearch(modelName: String): Boolean = toolSearchSupported
 
     override suspend fun generateResponse(
         previousInteractionId: String?,
@@ -42,14 +38,13 @@ class FakeLlmProvider : LlmProvider {
         apiKey: String,
         modelName: String,
         serviceTier: ServiceTier,
-        deferredTools: List<AppFunctionMetadata>,
+        toolSearch: ToolSearch?,
     ): LlmResponse {
         capturedPreviousInteractionId = previousInteractionId
         if (input is LlmInput.UserMessage) {
             capturedInput = input.text
         }
         capturedTools = tools
-        capturedDeferredTools = deferredTools
         if (input is LlmInput.ToolResponse) {
             capturedToolOutputs = input.outputs
         }

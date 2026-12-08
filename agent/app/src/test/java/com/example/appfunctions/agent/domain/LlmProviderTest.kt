@@ -67,7 +67,7 @@ class LlmProviderTest {
                     apiKey: String,
                     modelName: String,
                     serviceTier: ServiceTier,
-                    deferredTools: List<AppFunctionMetadata>,
+                    toolSearch: ToolSearch?,
                 ): LlmResponse = LlmResponse.Error("Not called")
             }
 

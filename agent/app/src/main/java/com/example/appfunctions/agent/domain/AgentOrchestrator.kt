@@ -148,15 +148,25 @@ class AgentOrchestrator
                             isConnected = true,
                             includeInternalTools = true,
                             progressiveToolDisclosure = toolDisclosure == ToolDisclosure.DISCOVERY_TOOLS,
+                            toolSearch = toolDisclosure == ToolDisclosure.TOOL_SEARCH,
                         ),
                     ).first().values.flatten()
                 // With tool search, the agent's own tools stay declared in full, as with the discovery
-                // tools: the system instruction names some of them.
-                val (tools, deferredTools) =
-                    if (toolDisclosure == ToolDisclosure.TOOL_SEARCH) {
-                        availableTools.partition { it.packageName == AgentInternalTools.INTERNAL_TOOL_PACKAGE }
+                // tools: the system instruction names some of them. The model loads app functions with
+                // the tool search tool.
+                val toolSearchTool =
+                    availableTools.find {
+                        it.packageName == AgentInternalTools.INTERNAL_TOOL_PACKAGE && it.id == AgentInternalTools.EXPAND_APP
+                    }
+                val (tools, toolSearch) =
+                    if (toolSearchTool != null) {
+                        val (agentTools, appFunctions) =
+                            (availableTools - toolSearchTool).partition {
+                                it.packageName == AgentInternalTools.INTERNAL_TOOL_PACKAGE
+                            }
+                        agentTools to ToolSearch(tool = toolSearchTool, loadableTools = appFunctions)
                     } else {
-                        availableTools to emptyList()
+                        availableTools to null
                     }
 
                 runInteractionLoop(
@@ -165,7 +175,7 @@ class AgentOrchestrator
                     llmProvider = llmProvider,
                     apiKey = apiKey,
                     tools = tools,
-                    deferredTools = deferredTools,
+                    toolSearch = toolSearch,
                     toolDisclosure = toolDisclosure,
                     initialInput = message.textContent,
                 )
@@ -191,7 +201,7 @@ class AgentOrchestrator
             llmProvider: LlmProvider,
             apiKey: String,
             tools: List<AppFunctionMetadata>,
-            deferredTools: List<AppFunctionMetadata>,
+            toolSearch: ToolSearch?,
             toolDisclosure: ToolDisclosure,
             initialInput: String,
         ) {
@@ -207,9 +217,7 @@ class AgentOrchestrator
             // the rest of this agent turn only; nothing is kept across messages.
             val activeTools = tools.toMutableList()
 
-            if (deferredTools.isNotEmpty() ||
-                (toolDisclosure == ToolDisclosure.DISCOVERY_TOOLS && activeTools.any { it.isToolDiscoveryTool() })
-            ) {
+            if (toolSearch != null || activeTools.any { it.isToolDiscoveryTool() }) {
                 _status.value = AgentStatus.CheckingCapabilities
             }
 
@@ -225,7 +233,7 @@ class AgentOrchestrator
                         apiKey = apiKey,
                         modelName = modelName,
                         serviceTier = serviceTier,
-                        deferredTools = deferredTools,
+                        toolSearch = toolSearch,
                     )
 
                 when (
@@ -234,7 +242,7 @@ class AgentOrchestrator
                             response,
                             message,
                             activeTools,
-                            deferredTools,
+                            toolSearch,
                             toolDisclosure,
                             capturedAttachments,
                         )
@@ -290,7 +298,7 @@ class AgentOrchestrator
             response: LlmResponse,
             message: MessageEntity,
             activeTools: MutableList<AppFunctionMetadata>,
-            deferredTools: List<AppFunctionMetadata>,
+            toolSearch: ToolSearch?,
             toolDisclosure: ToolDisclosure,
             capturedAttachments: MutableList<MessageAttachment>,
         ): HandleResult {
@@ -319,7 +327,7 @@ class AgentOrchestrator
                                 executeToolCalls(
                                     toolCalls,
                                     activeTools,
-                                    deferredTools,
+                                    toolSearch,
                                     toolDisclosure,
                                     message,
                                     capturedAttachments,
@@ -389,7 +397,7 @@ class AgentOrchestrator
         private suspend fun executeToolCalls(
             toolCalls: List<LlmResponsePart>,
             activeTools: MutableList<AppFunctionMetadata>,
-            deferredTools: List<AppFunctionMetadata>,
+            toolSearch: ToolSearch?,
             toolDisclosure: ToolDisclosure,
             message: MessageEntity,
             capturedAttachments: MutableList<MessageAttachment>,
@@ -398,6 +406,9 @@ class AgentOrchestrator
             val attachments = mutableListOf<MessageAttachment>()
             val exploredApps = mutableListOf<String>()
             val discoveredTools = mutableListOf<AppFunctionMetadata>()
+            // The tool search tool and every function it can load, including those it loaded in
+            // earlier messages of the thread.
+            val toolSearchTools = toolSearch?.let { listOf(it.tool) + it.loadableTools }.orEmpty()
             var invokedAppFunction = false
             for (part in toolCalls) {
                 val toolCall =
@@ -408,7 +419,7 @@ class AgentOrchestrator
                                 ToolOutput(
                                     functionId = part.name,
                                     callId = part.callId,
-                                    result = unavailableFunctionResult(part.name, toolDisclosure),
+                                    result = unavailableFunctionResult(part.name, toolSearch, toolDisclosure),
                                 ),
                             )
                             continue
@@ -417,7 +428,7 @@ class AgentOrchestrator
                     }
 
                 val matchingTool =
-                    (activeTools.asSequence() + deferredTools.asSequence()).find {
+                    (activeTools.asSequence() + toolSearchTools.asSequence()).find {
                         it.packageName == toolCall.packageName && it.id == toolCall.functionId
                     }
                 if (matchingTool == null) {
@@ -428,6 +439,7 @@ class AgentOrchestrator
                             result =
                                 unavailableFunctionResult(
                                     toolCall.functionId,
+                                    toolSearch,
                                     toolDisclosure,
                                 ),
                         ),
@@ -436,7 +448,9 @@ class AgentOrchestrator
                 }
 
                 if (matchingTool.isToolDiscoveryTool()) {
-                    if (matchingTool.id == AgentInternalTools.EXPAND_TOOL_DESCRIPTION) {
+                    if (matchingTool.id == AgentInternalTools.EXPAND_TOOL_DESCRIPTION ||
+                        matchingTool.id == AgentInternalTools.EXPAND_APP
+                    ) {
                         (toolCall.arguments[ToolDiscoveryTools.PARAM_PACKAGE_NAME] as? String)
                             ?.let(exploredApps::add)
                     }
@@ -498,19 +512,32 @@ class AgentOrchestrator
                     }
 
                     is ExecuteAppFunctionResult.ToolsDiscovered -> {
-                        results.add(
-                            ToolOutput(
-                                functionId = toolCall.functionId,
-                                callId = toolCall.callId,
-                                result = executionResult.formattedJson,
-                            ),
-                        )
-                        discoveredTools.addAll(executionResult.tools)
-                        val newTools =
-                            executionResult.tools.filter { tool ->
-                                activeTools.none { it.name == tool.name }
-                            }
-                        activeTools.addAll(newTools)
+                        if (toolSearch != null && matchingTool.name == toolSearch.tool.name) {
+                            // The provider's tool search keeps the loaded functions callable for the
+                            // rest of the conversation, so the declared tools don't change.
+                            results.add(
+                                ToolOutput(
+                                    functionId = toolCall.functionId,
+                                    callId = toolCall.callId,
+                                    result = executionResult.formattedJson,
+                                    loadedTools = executionResult.tools,
+                                ),
+                            )
+                        } else {
+                            results.add(
+                                ToolOutput(
+                                    functionId = toolCall.functionId,
+                                    callId = toolCall.callId,
+                                    result = executionResult.formattedJson,
+                                ),
+                            )
+                            discoveredTools.addAll(executionResult.tools)
+                            val newTools =
+                                executionResult.tools.filter { tool ->
+                                    activeTools.none { it.name == tool.name }
+                                }
+                            activeTools.addAll(newTools)
+                        }
                     }
 
                     is ExecuteAppFunctionResult.PendingIntentAction -> {
@@ -587,15 +614,19 @@ class AgentOrchestrator
         /** A recoverable result for a call to a function that is not declared in this turn. */
         private fun unavailableFunctionResult(
             name: String,
+            toolSearch: ToolSearch?,
             toolDisclosure: ToolDisclosure,
         ): String {
             val hint =
-                if (toolDisclosure == ToolDisclosure.DISCOVERY_TOOLS) {
-                    " Call ${AgentInternalTools.EXPAND_TOOL_DESCRIPTION} and then " +
-                        "${AgentInternalTools.EXPAND_FUNCTION_DECLARATIONS}(package_name, " +
-                        "function_ids) to load it before calling it."
-                } else {
-                    " Only call the functions declared in this request."
+                when {
+                    toolSearch != null ->
+                        " Call ${AgentInternalTools.EXPAND_APP}(package_name) to load the functions of its app " +
+                            "before calling it."
+                    toolDisclosure == ToolDisclosure.DISCOVERY_TOOLS ->
+                        " Call ${AgentInternalTools.EXPAND_TOOL_DESCRIPTION} and then " +
+                            "${AgentInternalTools.EXPAND_FUNCTION_DECLARATIONS}(package_name, " +
+                            "function_ids) to load it before calling it."
+                    else -> " Only call the functions declared in this request."
                 }
             return buildJsonObject {
                 put("error", "Function '$name' is not loaded.$hint")
@@ -609,7 +640,7 @@ class AgentOrchestrator
             /** Every function is declared in full. */
             NONE,
 
-            /** App functions are deferred: the provider's tool search loads the ones the model needs. */
+            /** The provider's tool search lets the model load an app's functions with expand_app. */
             TOOL_SEARCH,
 
             /** The discovery tools let the model load app functions for the rest of the message. */

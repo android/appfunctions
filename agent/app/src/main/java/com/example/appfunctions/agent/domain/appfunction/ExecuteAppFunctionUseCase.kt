@@ -206,8 +206,10 @@ sealed class ExecuteAppFunctionResult {
     data class PendingIntentAction(val pendingIntent: PendingIntent) : ExecuteAppFunctionResult()
 
     /**
-     * A tool-discovery call (see [AgentInternalTools.EXPAND_FUNCTION_DECLARATIONS]) that loaded
-     * [tools] so the model can call them for the rest of the current agent turn.
+     * A tool-discovery call that loaded [tools] for the model to call: the caller makes the tools
+     * of [AgentInternalTools.EXPAND_FUNCTION_DECLARATIONS] available for the rest of the current
+     * agent turn, and the LLM provider's tool search keeps the tools of
+     * [AgentInternalTools.EXPAND_APP] callable for the rest of the conversation.
      *
      * @property formattedJson The result to send back to the model.
      * @property tools The discovered functions to make available as tools.

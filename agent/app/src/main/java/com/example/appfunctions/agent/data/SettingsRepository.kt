@@ -45,8 +45,7 @@ interface SettingsRepository {
 
     /**
      * Flow of whether progressive disclosure is enabled for tool selection. When enabled, the model
-     * loads app functions on demand: with the LLM provider's tool search when the model supports
-     * it, otherwise it first sees one-line app descriptions and expands app and function details.
+     * first sees one-line app descriptions and expands app and function details on demand.
      */
     val progressiveToolDisclosure: Flow<Boolean>
 

@@ -16,13 +16,13 @@
 package com.example.appfunctions.agent.data
 
 import android.util.Log
-import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.metadata.AppFunctionMetadata
 import com.example.appfunctions.agent.domain.LlmInput
 import com.example.appfunctions.agent.domain.LlmProvider
 import com.example.appfunctions.agent.domain.LlmResponse
 import com.example.appfunctions.agent.domain.LlmResponsePart
 import com.example.appfunctions.agent.domain.ToolOutput
+import com.example.appfunctions.agent.domain.ToolSearch
 import com.example.appfunctions.agent.domain.appfunction.findToolByName
 import com.example.appfunctions.agent.domain.appfunction.resolveToolName
 import com.example.appfunctions.agent.domain.appfunction.selectDistinctTools
@@ -69,10 +69,12 @@ class GeminiProviderImpl
         private val modelsWithoutToolSearch: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
         /**
-         * The latest interaction IDs of the chains that declared tool search, one per chain: the API
-         * rejects later requests of such a chain that don't declare it.
+         * The names function calls used, by call ID, where they differ from the declared names: the
+         * model may put a namespace in front of the name of a function it loaded with tool search
+         * (e.g. `com.example.chatapp:`), and the API only takes a function result that repeats the
+         * name of its call.
          */
-        private val toolSearchInteractionIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        private val calledNames: MutableMap<String, String> = ConcurrentHashMap()
 
         override suspend fun getAvailableModels(apiKey: String?): List<LlmModel> {
             if (apiKey.isNullOrBlank()) {
@@ -151,38 +153,31 @@ class GeminiProviderImpl
             apiKey: String,
             modelName: String,
             serviceTier: ServiceTier,
-            deferredTools: List<AppFunctionMetadata>,
+            toolSearch: ToolSearch?,
         ): LlmResponse {
-            val allTools = tools + deferredTools
-            val deferredToolNames = deferredTools.mapTo(HashSet()) { it.name }
-            val convertedTools =
-                toolConverter
-                    .selectDistinctTools(allTools)
-                    .mapNotNull { tool ->
-                        try {
-                            tool to
-                                buildJsonObject {
-                                    put(KEY_TYPE, JsonPrimitive(VALUE_FUNCTION))
-                                    val functionSchema = toolConverter.convert(tool)
-                                    functionSchema.forEach { (key, value) -> put(key, value) }
-                                }
-                        } catch (e: IllegalArgumentException) {
-                            Log.e(TAG, "Failed to convert tool ${tool.id}: ${e.message}", e)
-                            null
-                        }
-                    }
+            val loadableTools = toolSearch?.loadableTools.orEmpty()
+            // The tools that calls and function results can name.
+            val allTools = tools + listOfNotNull(toolSearch?.tool) + loadableTools
+            val functionResultNames =
+                (input as? LlmInput.ToolResponse)?.outputs.orEmpty().map { output ->
+                    calledNames.remove(output.callId) ?: toolConverter.resolveToolName(output.functionId, allTools)
+                }
 
-            fun requestBody(toolSearch: ToolSearch): JsonObject =
+            fun requestBody(declareToolSearch: Boolean): JsonObject =
                 buildJsonObject {
+                    // With tool search, the model loads the loadable tools by calling the tool search tool.
+                    val functionDeclarations = functionDeclarations(if (declareToolSearch) tools else tools + loadableTools)
+
                     put(KEY_MODEL, JsonPrimitive(modelName))
 
                     serviceTier.apiValue?.let { tierValue ->
                         put(KEY_SERVICE_TIER, JsonPrimitive(tierValue))
                     }
 
-                    if (convertedTools.isNotEmpty()) {
+                    if (functionDeclarations.isNotEmpty() && !declareToolSearch) {
                         // Validated mode constrains function call arguments to the declared schemas,
-                        // while the model can still answer in text.
+                        // while the model can still answer in text. Requests with tool search leave it
+                        // out: it only lets the model call declared functions, not the loaded ones.
                         put(
                             KEY_GENERATION_CONFIG,
                             buildJsonObject { put(KEY_TOOL_CHOICE, VALUE_TOOL_CHOICE_VALIDATED) },
@@ -195,14 +190,11 @@ class GeminiProviderImpl
                         is LlmInput.ToolResponse -> {
                             val inputElement =
                                 buildJsonArray {
-                                    input.outputs.forEach { output ->
-                                        val mappedName =
-                                            toolConverter.resolveToolName(output.functionId, allTools)
-
+                                    input.outputs.forEachIndexed { index, output ->
                                         add(
                                             buildJsonObject {
                                                 put("type", "function_result")
-                                                put("name", mappedName)
+                                                put("name", functionResultNames[index])
                                                 if (output.callId.isNotEmpty()) {
                                                     put("call_id", output.callId)
                                                 }
@@ -218,7 +210,12 @@ class GeminiProviderImpl
                         }
                     }
 
-                    val toolDeclarations = toolDeclarations(convertedTools, deferredToolNames, toolSearch)
+                    val toolDeclarations =
+                        if (declareToolSearch && toolSearch != null) {
+                            listOf(toolSearchDeclaration(toolSearch.tool)) + functionDeclarations
+                        } else {
+                            functionDeclarations
+                        }
                     if (toolDeclarations.isNotEmpty()) {
                         put(KEY_TOOLS, JsonArray(toolDeclarations))
                     }
@@ -228,49 +225,21 @@ class GeminiProviderImpl
                     }
                 }
 
-            val chainDeclaredToolSearch =
-                previousInteractionId != null && previousInteractionId in toolSearchInteractionIds
-            if (chainDeclaredToolSearch && !supportsToolSearch(modelName)) {
-                return LlmResponse.Error(toolSearchRequiredMessage(modelName))
-            }
-            var toolSearch =
-                when {
-                    convertedTools.any { (tool, _) -> tool.name in deferredToolNames } &&
-                        supportsToolSearch(modelName) -> ToolSearch.DEFERRING
-                    chainDeclaredToolSearch -> ToolSearch.DECLARED
-                    else -> ToolSearch.NONE
-                }
-
             val response =
                 try {
-                    var response = post(requestBody(toolSearch), apiKey)
-                    if (toolSearch != ToolSearch.NONE && response.isBadRequest(TOOL_SEARCH_UNSUPPORTED_ERRORS)) {
+                    val declareToolSearch = toolSearch != null && supportsToolSearch(modelName)
+                    val response = post(requestBody(declareToolSearch), apiKey)
+                    if (declareToolSearch && response.isBadRequest(TOOL_SEARCH_UNSUPPORTED_ERROR)) {
                         modelsWithoutToolSearch += modelName
-                        if (chainDeclaredToolSearch) {
-                            return LlmResponse.Error(toolSearchRequiredMessage(modelName))
-                        }
                         Log.w(
                             TAG,
                             "$modelName doesn't support tool search, so the request is sent again with all tools " +
                                 "declared in full: ${response.body}",
                         )
-                        toolSearch = ToolSearch.NONE
-                        response = post(requestBody(toolSearch), apiKey)
+                        post(requestBody(declareToolSearch = false), apiKey)
+                    } else {
+                        response
                     }
-                    if (toolSearch == ToolSearch.NONE && response.isBadRequest(TOOL_SEARCH_REQUIRED_ERRORS)) {
-                        // An earlier request of this chain declared tool_search, for example before the app
-                        // restarted, the setting was turned off or the message targeted one app.
-                        if (!supportsToolSearch(modelName)) {
-                            return LlmResponse.Error(toolSearchRequiredMessage(modelName))
-                        }
-                        toolSearch = ToolSearch.DECLARED
-                        response = post(requestBody(toolSearch), apiKey)
-                        if (response.isBadRequest(TOOL_SEARCH_UNSUPPORTED_ERRORS)) {
-                            modelsWithoutToolSearch += modelName
-                            return LlmResponse.Error(toolSearchRequiredMessage(modelName))
-                        }
-                    }
-                    response
                 } catch (e: NetworkException) {
                     return LlmResponse.Error("Network error: ${e.message}")
                 }
@@ -337,13 +306,19 @@ class GeminiProviderImpl
                                 ?: return LlmResponse.Error(
                                     "Function call missing call_id in response",
                                 )
-                        val matchingTool = toolConverter.findToolByName(name, allTools)
+                        // The model may put a namespace in front of the name of a function it loaded with
+                        // tool search, e.g. "com.example.chatapp:".
+                        val declaredName = name.substringAfterLast(NAMESPACE_SEPARATOR)
+                        val matchingTool = toolConverter.findToolByName(declaredName, allTools)
                         if (matchingTool == null) {
                             // Let the caller answer with a recoverable error instead of failing the
                             // whole turn (e.g. the model called a function it saw earlier in the
                             // conversation that is not declared in this request).
                             parts.add(LlmResponsePart.UnknownToolCall(name = name, callId = callId))
                             continue
+                        }
+                        if (declaredName != name) {
+                            calledNames[callId] = name
                         }
 
                         val packageName = matchingTool.packageName
@@ -358,27 +333,10 @@ class GeminiProviderImpl
                                 callId = callId,
                             ),
                         )
-                    } else if (stepType == VALUE_TOOL_SEARCH_CALL) {
-                        // The API runs the search itself and loads the declarations it finds into the
-                        // interaction, where the model can call them in this and later turns.
-                        Log.d(TAG, "Tool search: ${stepObj[KEY_ARGUMENTS]}")
-                    } else if (stepType == VALUE_TOOL_SEARCH_RESULT) {
-                        val loadedNames =
-                            (stepObj[KEY_RESULT] as? JsonArray).orEmpty().mapNotNull { declaration ->
-                                ((declaration as? JsonObject)?.get(KEY_NAME) as? JsonPrimitive)?.contentOrNull
-                            }
-                        Log.d(TAG, "Tool search loaded: $loadedNames")
                     } else {
                         Log.d(TAG, "Unsupported step type: $stepType")
                     }
                 }
-            }
-
-            if (toolSearch != ToolSearch.NONE) {
-                // The thread continues from the new interaction, whose next requests must declare
-                // tool_search too.
-                toolSearchInteractionIds += newInteractionId
-                previousInteractionId?.let(toolSearchInteractionIds::remove)
             }
 
             return LlmResponse.Success(
@@ -388,30 +346,35 @@ class GeminiProviderImpl
         }
 
         /**
-         * Returns the `tools` of a request: the [convertedTools] declarations, preceded by the
-         * `tool_search` tool unless [toolSearch] is [ToolSearch.NONE]. With [ToolSearch.DEFERRING],
-         * the tools named in [deferredToolNames] are deferred: the model sees their names and
-         * descriptions, and searches for the full declarations of the ones it needs.
+         * Returns the function declarations of [tools], without the tools whose names are taken or
+         * that can't be converted.
          */
-        private fun toolDeclarations(
-            convertedTools: List<Pair<AppFunctionMetadata, JsonObject>>,
-            deferredToolNames: Set<AppFunctionName>,
-            toolSearch: ToolSearch,
-        ): List<JsonObject> {
-            val functions =
-                convertedTools.map { (tool, declaration) ->
-                    if (toolSearch == ToolSearch.DEFERRING && tool.name in deferredToolNames) {
-                        JsonObject(declaration + (KEY_DEFER_LOADING to JsonPrimitive(true)))
-                    } else {
-                        declaration
+        private fun functionDeclarations(tools: List<AppFunctionMetadata>): List<JsonObject> =
+            toolConverter
+                .selectDistinctTools(tools)
+                .mapNotNull { tool ->
+                    try {
+                        buildJsonObject {
+                            put(KEY_TYPE, JsonPrimitive(VALUE_FUNCTION))
+                            val functionSchema = toolConverter.convert(tool)
+                            functionSchema.forEach { (key, value) -> put(key, value) }
+                        }
+                    } catch (e: IllegalArgumentException) {
+                        Log.e(TAG, "Failed to convert tool ${tool.id}: ${e.message}", e)
+                        null
                     }
                 }
-            return if (toolSearch == ToolSearch.NONE) {
-                functions
-            } else {
-                listOf(buildJsonObject { put(KEY_TYPE, VALUE_TOOL_SEARCH) }) + functions
+
+        /**
+         * Declares [tool] as Gemini's client-side tool search: the model calls it to load functions,
+         * and can call the functions declared in its result for the rest of the conversation.
+         */
+        private fun toolSearchDeclaration(tool: AppFunctionMetadata): JsonObject =
+            buildJsonObject {
+                put(KEY_TYPE, VALUE_TOOL_SEARCH)
+                put(KEY_EXECUTION, VALUE_EXECUTION_CLIENT)
+                toolConverter.convert(tool).forEach { (key, value) -> put(key, value) }
             }
-        }
 
         /** Sends [requestBody] to the Interactions API. Throws [NetworkException] if no response arrives. */
         private suspend fun post(
@@ -437,15 +400,6 @@ class GeminiProviderImpl
             Log.d(TAG, "Gemini Response Body: ${response.body}")
             return response
         }
-
-        /**
-         * The error for a message in a thread whose interactions declared tool search, sent to
-         * [modelName], which doesn't support it: the API rejects every request of such a thread
-         * that doesn't declare tool search.
-         */
-        private fun toolSearchRequiredMessage(modelName: String): String =
-            "This thread used Gemini tool search, which $modelName doesn't support. Switch the thread back " +
-                "to a model that supports it, or start a new thread."
 
         /**
          * Returns the error for a cut-off (`incomplete`) response: the partial text of its [steps], but
@@ -475,19 +429,22 @@ class GeminiProviderImpl
 
         /**
          * Builds the result of a `function_result`: the result text, followed by the images the
-         * function returned. An image the model doesn't take in function results is replaced by a
-         * note, because it would make the API reject the whole request: Gemini takes images in
-         * function results only from Gemini 3 on, and only as PNG, JPEG or WebP.
+         * function returned and the declarations of the functions it loaded with tool search. An
+         * image the model doesn't take in function results is replaced by a note, because it would
+         * make the API reject the whole request: Gemini takes images in function results only from
+         * Gemini 3 on, and only as PNG, JPEG or WebP.
          */
         private fun functionResult(
             output: ToolOutput,
             modelName: String,
         ): JsonElement {
-            if (output.images.isEmpty()) {
+            val loadedToolDeclarations = functionDeclarations(output.loadedTools)
+            if (output.images.isEmpty() && loadedToolDeclarations.isEmpty()) {
                 return JsonPrimitive(output.result)
             }
             if (PRE_GEMINI_3_MODEL_NAME.containsMatchIn(modelName)) {
                 // Older models get the plain string result that every model takes, with a note per image.
+                // They don't support tool search either.
                 val notes =
                     output.images.joinToString(separator = "") { image ->
                         "\nAn image of type ${image.mimeType} was not attached because the model doesn't support images " +
@@ -510,6 +467,7 @@ class GeminiProviderImpl
                         add(textContent("An image of type ${image.mimeType} was not attached because the model doesn't support it."))
                     }
                 }
+                loadedToolDeclarations.forEach(::add)
             }
         }
 
@@ -547,29 +505,13 @@ class GeminiProviderImpl
                 """.trimIndent()
         }
 
-        /** How a request declares Gemini tool search. */
-        private enum class ToolSearch {
-            /** No `tool_search`: every tool is declared in full. */
-            NONE,
-
-            /**
-             * `tool_search` is declared but nothing is deferred, so that the request can continue a
-             * chain that declared it.
-             */
-            DECLARED,
-
-            /** `tool_search` is declared and the deferred tools are sent with `defer_loading`. */
-            DEFERRING,
-        }
-
         /** The HTTP status and body of an Interactions API response. */
         private class ApiResponse(
             val status: HttpStatusCode,
             val body: String,
         ) {
-            /** Whether the API rejected the request with an error message containing one of [messages]. */
-            fun isBadRequest(messages: List<String>): Boolean =
-                status == HttpStatusCode.BadRequest && messages.any { body.contains(it, ignoreCase = true) }
+            /** Whether the API rejected the request with an error message containing [message]. */
+            fun isBadRequest(message: String): Boolean = status == HttpStatusCode.BadRequest && body.contains(message, ignoreCase = true)
         }
 
         /** A request that got no response, for example because the network is down or it timed out. */
@@ -639,23 +581,18 @@ class GeminiProviderImpl
             private const val KEY_MIME_TYPE = "mime_type"
             private const val KEY_DATA = "data"
             private const val VALUE_TOOL_SEARCH = "tool_search"
-            private const val KEY_DEFER_LOADING = "defer_loading"
-            private const val VALUE_TOOL_SEARCH_CALL = "tool_search_call"
-            private const val VALUE_TOOL_SEARCH_RESULT = "tool_search_result"
-            private const val KEY_RESULT = "result"
+            private const val KEY_EXECUTION = "execution"
+            private const val VALUE_EXECUTION_CLIENT = "client"
+
+            /** Separates the namespace the model may put in front of a loaded function's name. */
+            private const val NAMESPACE_SEPARATOR = ':'
 
             /**
-             * Parts of the API's errors for a request with `tool_search` to a model that doesn't support
-             * tool search. Gemini 2.5 models answer with the second one.
+             * Part of the API's error for a request with tool search to a model that doesn't support
+             * it: "tool search is not supported for this model", or "... for api version v1beta" from
+             * Gemini 2.5 models.
              */
-            private val TOOL_SEARCH_UNSUPPORTED_ERRORS =
-                listOf("tool search is not supported", "tool call context circulation is not enabled")
-
-            /**
-             * Part of the API's error for a request without `tool_search` that continues a chain that
-             * declared it.
-             */
-            private val TOOL_SEARCH_REQUIRED_ERRORS = listOf("must include tool_search")
+            private const val TOOL_SEARCH_UNSUPPORTED_ERROR = "tool search is not supported"
 
             /** Image formats Gemini accepts in function results. */
             private val SUPPORTED_IMAGE_MIME_TYPES = setOf("image/png", "image/jpeg", "image/webp")

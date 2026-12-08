@@ -19,9 +19,13 @@ import androidx.appfunctions.AppFunctionData
 import androidx.appfunctions.AppFunctionManager
 import androidx.appfunctions.AppFunctionPermissionRequiredException
 import androidx.appfunctions.ExecuteAppFunctionResponse
+import androidx.appfunctions.metadata.AppFunctionComponentsMetadata
 import androidx.appfunctions.metadata.AppFunctionMetadata
+import androidx.appfunctions.metadata.AppFunctionPackageMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
+import androidx.test.core.app.ApplicationProvider
 import com.example.appfunctions.agent.data.AgentInternalTools
+import com.example.appfunctions.agent.data.ToolDiscoveryTools
 import com.example.appfunctions.agent.domain.appinteraction.StartAppInteractionSessionUseCase
 import dagger.Lazy
 import io.mockk.coEvery
@@ -187,6 +191,51 @@ class ExecuteAppFunctionUseCaseTest {
             } returns expectedResult
 
             val result = useCase(function, parameters, TEST_THREAD_ID)
+
+            assertEquals(expectedResult, result)
+        }
+
+    @Test
+    fun `invoke executes expand_app with ToolDiscoveryTools against the connected and enabled external apps`() =
+        runTest {
+            val toolDiscoveryTools = mockk<ToolDiscoveryTools>()
+            // A real AgentInternalTools, so that its routing of expand_app to ToolDiscoveryTools runs too.
+            val toolSearchUseCase =
+                ExecuteAppFunctionUseCase(
+                    appFunctionManager = appFunctionManager,
+                    convertAppFunctionDataToJsonUseCase = convertAppFunctionDataToJsonUseCase,
+                    agentInternalTools =
+                        AgentInternalTools(
+                            context = ApplicationProvider.getApplicationContext(),
+                            settingsDataStore = mockk(relaxed = true),
+                            toolDiscoveryTools = toolDiscoveryTools,
+                        ),
+                    grantAppFunctionUriPermissionsUseCase = grantAppFunctionUriPermissionsUseCase,
+                    getAppFunctionsUseCase = getAppFunctionsUseCase,
+                    startAppInteractionSessionUseCase = startAppInteractionSessionUseCase,
+                )
+            val function = mockk<AppFunctionMetadata>(relaxed = true)
+            every { function.packageName } returns AgentInternalTools.INTERNAL_TOOL_PACKAGE
+            every { function.id } returns AgentInternalTools.EXPAND_APP
+            val parameters = AppFunctionData.EMPTY
+            val availableApps =
+                mapOf(
+                    AppFunctionPackageMetadata(packageName = "com.example.notes", components = AppFunctionComponentsMetadata()) to
+                        emptyList<AppFunctionMetadata>(),
+                )
+            every {
+                getAppFunctionsUseCase(
+                    GetAppFunctionsParams(
+                        isEnabled = true,
+                        isConnected = true,
+                        includeInternalTools = false,
+                    ),
+                )
+            } returns flowOf(availableApps)
+            val expectedResult = ExecuteAppFunctionResult.ToolsDiscovered("{}", emptyList())
+            coEvery { toolDiscoveryTools.execute(function, parameters, availableApps) } returns expectedResult
+
+            val result = toolSearchUseCase(function, parameters, TEST_THREAD_ID)
 
             assertEquals(expectedResult, result)
         }

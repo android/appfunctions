@@ -87,7 +87,7 @@
     <string name="settings_service_tier">Service tier</string>
     <string name="settings_service_tier_description">Priority lowers response latency but requires Tier 2+ billing and costs more.</string>
     <string name="settings_progressive_tool_disclosure">Progressive tool disclosure</string>
-    <string name="settings_progressive_tool_disclosure_description">Let the model load app functions on demand instead of declaring all of them up front, with the model\'s built-in tool search when it has one.</string>
+    <string name="settings_progressive_tool_disclosure_description">Show the model one-line app descriptions first and let it expand app and function details on demand.</string>
     <string name="settings_service_tier_standard">Standard</string>
     <string name="settings_service_tier_priority">Priority</string>
     <string name="settings_live_voice">Gemini Live voice</string>

@@ -26,6 +26,7 @@ import com.example.appfunctions.agent.domain.LlmResponse
 import com.example.appfunctions.agent.domain.LlmResponsePart
 import com.example.appfunctions.agent.domain.ToolOutput
 import com.example.appfunctions.agent.domain.ToolOutputImage
+import com.example.appfunctions.agent.domain.ToolSearch
 import com.example.appfunctions.agent.domain.resolveDefaultModel
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -41,7 +42,6 @@ import io.mockk.mockkStatic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -162,12 +162,12 @@ class GeminiProviderImplTest {
         }
     }
 
-    /** Sends [input] with [tools] and [deferredTools] to [modelName] and returns the body of the request. */
+    /** Sends [input] with [tools] and [toolSearch] to [modelName] and returns the body of the request. */
     private suspend fun sendInput(
         input: LlmInput,
         modelName: String = "test_model",
         tools: List<AppFunctionMetadata> = emptyList(),
-        deferredTools: List<AppFunctionMetadata> = emptyList(),
+        toolSearch: ToolSearch? = null,
     ): String {
         val responseJson = buildJsonObject { put("id", "interaction_123") }.toString()
         val capturedRequestBodies = mutableListOf<String>()
@@ -181,7 +181,7 @@ class GeminiProviderImplTest {
             tools = tools,
             apiKey = "test_key",
             modelName = modelName,
-            deferredTools = deferredTools,
+            toolSearch = toolSearch,
         )
 
         return capturedRequestBodies.single()
@@ -191,17 +191,15 @@ class GeminiProviderImplTest {
     private suspend fun sendToolOutput(
         output: ToolOutput,
         modelName: String = "test_model",
-        deferredTools: List<AppFunctionMetadata> = emptyList(),
     ): JsonObject {
-        val requestBody =
-            Json.parseToJsonElement(sendInput(LlmInput.ToolResponse(listOf(output)), modelName, deferredTools = deferredTools)).jsonObject
+        val requestBody = Json.parseToJsonElement(sendInput(LlmInput.ToolResponse(listOf(output)), modelName)).jsonObject
         return requestBody["input"]!!.jsonArray.single().jsonObject
     }
 
-    /** Sends a user message with [deferredTools] and returns the response, when the API answers with [responseJson]. */
+    /** Sends a user message with [toolSearch] and returns the response, when the API answers with [responseJson]. */
     private suspend fun receiveResponse(
         responseJson: JsonObject,
-        deferredTools: List<AppFunctionMetadata> = emptyList(),
+        toolSearch: ToolSearch? = null,
     ): LlmResponse {
         val httpClient = createMockHttpClient(HttpStatusCode.OK, responseJson.toString())
         val provider = GeminiProviderImpl(httpClient, toolConverter)
@@ -212,7 +210,7 @@ class GeminiProviderImplTest {
             tools = emptyList(),
             apiKey = "test_key",
             modelName = "test_model",
-            deferredTools = deferredTools,
+            toolSearch = toolSearch,
         )
     }
 
@@ -317,7 +315,7 @@ class GeminiProviderImplTest {
         modelName: String = "test_model",
         previousInteractionId: String? = "interaction_1",
         tools: List<AppFunctionMetadata> = emptyList(),
-        deferredTools: List<AppFunctionMetadata> = emptyList(),
+        toolSearch: ToolSearch? = null,
     ): LlmResponse =
         provider.generateResponse(
             previousInteractionId = previousInteractionId,
@@ -325,20 +323,21 @@ class GeminiProviderImplTest {
             tools = tools,
             apiKey = "test_key",
             modelName = modelName,
-            deferredTools = deferredTools,
+            toolSearch = toolSearch,
         )
 
-    /** Returns a function of [packageName] with [id], without parameters. */
+    /** Returns a function of [packageName] with [id] and [parameters]. */
     private fun appFunction(
         packageName: String,
         id: String,
+        parameters: List<AppFunctionParameterMetadata> = emptyList(),
     ): AppFunctionMetadata =
         AppFunctionMetadata(
             id = id,
             packageName = packageName,
             isEnabled = true,
             schema = null,
-            parameters = emptyList(),
+            parameters = parameters,
             response =
                 AppFunctionResponseMetadata(
                     valueType = AppFunctionStringTypeMetadata(isNullable = false),
@@ -349,7 +348,7 @@ class GeminiProviderImplTest {
             deprecation = null,
         )
 
-    /** The agent's own generateImage tool, which stays declared in full while app functions are deferred. */
+    /** The agent's own generateImage tool, which stays declared in full while the app functions are loaded with tool search. */
     private val generateImageTool = appFunction(AgentInternalTools.INTERNAL_TOOL_PACKAGE, "generateImage")
 
     /** A function whose Gemini function name is [SEARCH_CONTACTS_NAME]. */
@@ -357,36 +356,37 @@ class GeminiProviderImplTest {
 
     private val sendMessageTool = appFunction(CHAT_APP_PACKAGE, "com.example.chatapp.ChatAppFunctionService#sendMessage")
 
-    /** The app functions that the tests defer. */
+    /** The app functions that the tests load with tool search. */
     private val chatAppFunctions = listOf(searchContactsTool, sendMessageTool)
 
-    /** The `tools` entry that declares Gemini tool search. */
-    private val toolSearchDeclaration = buildJsonObject { put("type", "tool_search") }
+    /** The tool the model calls to load the functions of the app named by its `package_name` argument. */
+    private val expandAppTool =
+        appFunction(
+            AgentInternalTools.INTERNAL_TOOL_PACKAGE,
+            "expand_app",
+            parameters =
+                listOf(
+                    AppFunctionParameterMetadata(
+                        name = "package_name",
+                        isRequired = true,
+                        dataType = AppFunctionStringTypeMetadata(isNullable = false),
+                        description = "The package name of the app.",
+                    ),
+                ),
+        )
 
-    /** Returns the declaration of [tool] in a request's `tools`, with `defer_loading` when it is [deferred]. */
-    private fun declaration(
-        tool: AppFunctionMetadata,
-        deferred: Boolean = false,
-    ): JsonObject =
+    /** Tool search with [expandAppTool], which loads [chatAppFunctions]. */
+    private val chatAppToolSearch = ToolSearch(tool = expandAppTool, loadableTools = chatAppFunctions)
+
+    /** Returns the declaration of [tool] in a request's `tools`. */
+    private fun declaration(tool: AppFunctionMetadata): JsonObject =
         buildJsonObject {
             put("type", "function")
             toolConverter.convert(tool).forEach { (key, value) -> put(key, value) }
-            if (deferred) {
-                put("defer_loading", true)
-            }
         }
 
     /** Returns the requests whose bodies are [requestBodies]. */
     private fun requests(requestBodies: List<String>): List<JsonObject> = requestBodies.map { Json.parseToJsonElement(it).jsonObject }
-
-    /** Returns the `tools` of [request]. */
-    private fun declaredTools(request: JsonObject): List<JsonObject> = request["tools"]!!.jsonArray.map { it.jsonObject }
-
-    /** Returns [request] with [tools] as its `tools`. */
-    private fun withTools(
-        request: JsonObject,
-        tools: List<JsonObject>,
-    ): JsonObject = JsonObject(request + ("tools" to JsonArray(tools)))
 
     /** Returns the error the API answers a request it rejects with: [message]. */
     private fun errorResponse(message: String): JsonObject =
@@ -420,13 +420,6 @@ class GeminiProviderImplTest {
                 },
             )
         }
-
-    /** The error for a message in a thread that used tool search, sent to [modelName], which doesn't support it. */
-    private fun toolSearchRequiredError(modelName: String): LlmResponse =
-        LlmResponse.Error(
-            "This thread used Gemini tool search, which $modelName doesn't support. Switch the thread back to a model " +
-                "that supports it, or start a new thread.",
-        )
 
     @Test
     fun generateResponse_apiError_returnsError() =
@@ -1332,94 +1325,62 @@ class GeminiProviderImplTest {
         }
 
     @Test
-    fun generateResponse_deferredTools_declaresThemWithDeferLoadingAfterToolSearch() =
+    fun generateResponse_toolSearch_declaresClientToolSearchFirstWithoutLoadableToolsOrToolChoice() =
         runBlocking {
-            val requestBody =
-                sendInput(LlmInput.UserMessage("Hi"), tools = listOf(generateImageTool), deferredTools = chatAppFunctions)
+            val requestBody = sendInput(LlmInput.UserMessage("Hi"), tools = listOf(generateImageTool), toolSearch = chatAppToolSearch)
 
+            val request = Json.parseToJsonElement(requestBody).jsonObject
             assertEquals(
-                listOf(
-                    toolSearchDeclaration,
-                    declaration(searchContactsTool, deferred = true),
-                    declaration(sendMessageTool, deferred = true),
-                    declaration(generateImageTool),
-                ),
-                declaredTools(Json.parseToJsonElement(requestBody).jsonObject),
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("type", "tool_search")
+                            put("execution", "client")
+                            toolConverter.convert(expandAppTool).forEach { (key, value) -> put(key, value) }
+                        },
+                    )
+                    add(declaration(generateImageTool))
+                },
+                request["tools"],
             )
+            assertNull(request["generation_config"])
         }
 
     @Test
-    fun generateResponse_toolSearchSteps_returnsCallOfDeferredTool() =
+    fun generateResponse_callOfToolSearchTool_returnsToolCall() =
         runBlocking {
             val response =
                 receiveResponse(
                     buildJsonObject {
-                        put("id", "interaction_123")
+                        put("id", "interaction_2")
                         put("status", "requires_action")
                         put(
                             "steps",
                             buildJsonArray {
                                 add(
                                     buildJsonObject {
-                                        put("id", "call_1")
-                                        put("signature", "EpIOCo8OCAIS")
-                                        put("type", "tool_search_call")
-                                        put(
-                                            "arguments",
-                                            buildJsonObject {
-                                                put("function_names", buildJsonArray { add(JsonPrimitive(SEARCH_CONTACTS_NAME)) })
-                                            },
-                                        )
-                                    },
-                                )
-                                add(
-                                    buildJsonObject {
-                                        put("call_id", "call_1")
-                                        put("signature", "CAIS6QoBWNUH")
-                                        put("type", "tool_search_result")
-                                        put(
-                                            "result",
-                                            buildJsonArray {
-                                                add(
-                                                    buildJsonObject {
-                                                        put("name", "default_api:$SEARCH_CONTACTS_NAME")
-                                                        put("type", "function")
-                                                    },
-                                                )
-                                            },
-                                        )
-                                    },
-                                )
-                                add(
-                                    buildJsonObject {
-                                        put("type", "thought")
-                                        put("signature", "EpwCCpkCAVjV")
-                                    },
-                                )
-                                add(
-                                    buildJsonObject {
-                                        put("id", "call_2")
                                         put("type", "function_call")
-                                        put("name", SEARCH_CONTACTS_NAME)
-                                        put("arguments", buildJsonObject { put("query", "Alice") })
+                                        put("id", "call_1")
+                                        put("name", "expand_app")
+                                        put("arguments", buildJsonObject { put("package_name", CHAT_APP_PACKAGE) })
                                     },
                                 )
                             },
                         )
                     },
-                    deferredTools = chatAppFunctions,
+                    toolSearch = chatAppToolSearch,
                 )
 
             assertEquals(
                 LlmResponse.Success(
-                    interactionId = "interaction_123",
+                    interactionId = "interaction_2",
                     parts =
                         listOf(
                             LlmResponsePart.ToolCall(
-                                packageName = CHAT_APP_PACKAGE,
-                                functionId = searchContactsTool.id,
-                                arguments = mapOf("query" to "Alice"),
-                                callId = "call_2",
+                                packageName = AgentInternalTools.INTERNAL_TOOL_PACKAGE,
+                                functionId = expandAppTool.id,
+                                arguments = mapOf("package_name" to CHAT_APP_PACKAGE),
+                                callId = "call_1",
                             ),
                         ),
                 ),
@@ -1428,182 +1389,146 @@ class GeminiProviderImplTest {
         }
 
     @Test
-    fun generateResponse_toolOutputOfDeferredTool_sendsItsToolName() =
+    fun generateResponse_toolOutputWithLoadedTools_sendsResultTextFollowedByLoadedToolDeclarations() =
         runBlocking {
             val functionResult =
                 sendToolOutput(
-                    ToolOutput(functionId = searchContactsTool.id, callId = "call_1", result = "Alice Smith"),
-                    deferredTools = chatAppFunctions,
+                    ToolOutput(functionId = expandAppTool.id, callId = "call_1", result = "Chat app", loadedTools = chatAppFunctions),
                 )
 
             assertEquals(
                 buildJsonObject {
                     put("type", "function_result")
-                    put("name", SEARCH_CONTACTS_NAME)
+                    put("name", "expand_app")
                     put("call_id", "call_1")
-                    put("result", "Alice Smith")
+                    put(
+                        "result",
+                        buildJsonArray {
+                            add(textContent("Chat app"))
+                            add(declaration(searchContactsTool))
+                            add(declaration(sendMessageTool))
+                        },
+                    )
                 },
                 functionResult,
             )
         }
 
     @Test
-    fun generateResponse_modelWithoutToolSearch_resendsRequestWithToolsInFullAndRemembersModel() =
+    fun generateResponse_namespacedCallOfLoadableTool_returnsToolCallAndRepeatsCalledNameInFunctionResult() =
         runBlocking {
-            // Gemini 2.5 models answer with the second error.
-            for (error in listOf(TOOL_SEARCH_NOT_SUPPORTED, TOOL_CALL_CONTEXT_CIRCULATION_NOT_ENABLED)) {
-                val requestBodies = mutableListOf<String>()
-                val provider =
-                    GeminiProviderImpl(
-                        createSequentialHttpClient(
-                            requestBodies,
-                            HttpStatusCode.BadRequest to errorResponse(error),
-                            HttpStatusCode.OK to textResponse("interaction_2", "Done"),
-                            HttpStatusCode.OK to textResponse("interaction_3", "Done again"),
-                        ),
-                        toolConverter,
-                    )
-
-                val response =
-                    sendUserMessage(
-                        provider,
-                        MODEL_WITHOUT_TOOL_SEARCH,
-                        tools = listOf(generateImageTool),
-                        deferredTools = chatAppFunctions,
-                    )
-                val nextResponse =
-                    sendUserMessage(
-                        provider,
-                        MODEL_WITHOUT_TOOL_SEARCH,
-                        previousInteractionId = "interaction_2",
-                        tools = listOf(generateImageTool),
-                        deferredTools = chatAppFunctions,
-                    )
-
-                assertEquals(error, LlmResponse.Success("interaction_2", listOf(LlmResponsePart.Text("Done"))), response)
-                assertEquals(error, LlmResponse.Success("interaction_3", listOf(LlmResponsePart.Text("Done again"))), nextResponse)
-                assertEquals(error, 3, requestBodies.size)
-                val (deferringRequest, resentRequest, nextRequest) = requests(requestBodies)
-                val toolsInFull = listOf(declaration(searchContactsTool), declaration(sendMessageTool), declaration(generateImageTool))
-                assertEquals(error, withTools(deferringRequest, toolsInFull), resentRequest)
-                assertEquals(error, toolsInFull, declaredTools(nextRequest))
-                assertFalse(error, provider.supportsToolSearch(MODEL_WITHOUT_TOOL_SEARCH))
-            }
-        }
-
-    @Test
-    fun generateResponse_continuationOfToolSearchInteraction_declaresToolSearchWithoutDeferring() =
-        runBlocking {
+            val namespacedName = "$CHAT_APP_PACKAGE:$SEARCH_CONTACTS_NAME"
             val requestBodies = mutableListOf<String>()
             val provider =
                 GeminiProviderImpl(
                     createSequentialHttpClient(
                         requestBodies,
-                        HttpStatusCode.OK to textResponse("interaction_2", "Which Alice?"),
-                        HttpStatusCode.OK to textResponse("interaction_3", "Done"),
+                        HttpStatusCode.OK to
+                            buildJsonObject {
+                                put("id", "interaction_2")
+                                put("status", "requires_action")
+                                put(
+                                    "steps",
+                                    buildJsonArray {
+                                        add(
+                                            buildJsonObject {
+                                                put("type", "function_call")
+                                                put("id", "call_1")
+                                                put("name", namespacedName)
+                                                put("arguments", buildJsonObject { put("query", "Alice") })
+                                            },
+                                        )
+                                    },
+                                )
+                            },
+                        HttpStatusCode.OK to textResponse("interaction_3", "Alice Smith is in your contacts."),
                     ),
                     toolConverter,
                 )
-            sendUserMessage(provider, tools = listOf(generateImageTool), deferredTools = chatAppFunctions)
 
-            // Nothing is deferred in the next message, for example because the setting was turned off.
-            val response =
-                sendUserMessage(provider, previousInteractionId = "interaction_2", tools = listOf(generateImageTool) + chatAppFunctions)
+            val response = sendUserMessage(provider, toolSearch = chatAppToolSearch)
+            val searchResult = ToolOutput(functionId = searchContactsTool.id, callId = "call_1", result = "Alice Smith")
+            provider.generateResponse(
+                previousInteractionId = "interaction_2",
+                input = LlmInput.ToolResponse(listOf(searchResult)),
+                tools = emptyList(),
+                apiKey = "test_key",
+                modelName = "test_model",
+                toolSearch = chatAppToolSearch,
+            )
 
-            assertEquals(LlmResponse.Success("interaction_3", listOf(LlmResponsePart.Text("Done"))), response)
             assertEquals(
-                listOf(
-                    toolSearchDeclaration,
-                    declaration(searchContactsTool),
-                    declaration(sendMessageTool),
-                    declaration(generateImageTool),
+                LlmResponse.Success(
+                    interactionId = "interaction_2",
+                    parts =
+                        listOf(
+                            LlmResponsePart.ToolCall(
+                                packageName = CHAT_APP_PACKAGE,
+                                functionId = searchContactsTool.id,
+                                arguments = mapOf("query" to "Alice"),
+                                callId = "call_1",
+                            ),
+                        ),
                 ),
-                declaredTools(requests(requestBodies)[1]),
+                response,
+            )
+            assertEquals(
+                buildJsonObject {
+                    put("type", "function_result")
+                    put("name", namespacedName)
+                    put("call_id", "call_1")
+                    put("result", "Alice Smith")
+                },
+                requests(requestBodies)[1]["input"]!!.jsonArray.single(),
             )
         }
 
     @Test
-    fun generateResponse_continuationRejectedWithoutToolSearch_resendsItWithToolSearch() =
+    fun generateResponse_modelWithoutToolSearch_resendsRequestWithToolsInFullAndRemembersModel() =
         runBlocking {
             val requestBodies = mutableListOf<String>()
             val provider =
                 GeminiProviderImpl(
                     createSequentialHttpClient(
                         requestBodies,
-                        HttpStatusCode.BadRequest to errorResponse(TOOL_SEARCH_REQUIRED),
-                        HttpStatusCode.OK to textResponse("interaction_2", "Done"),
-                    ),
-                    toolConverter,
-                )
-
-            // interaction_1 declared tool search before the app restarted, so this provider doesn't know it.
-            val response = sendUserMessage(provider, tools = listOf(generateImageTool) + chatAppFunctions)
-
-            assertEquals(LlmResponse.Success("interaction_2", listOf(LlmResponsePart.Text("Done"))), response)
-            assertEquals(2, requestBodies.size)
-            val (request, resentRequest) = requests(requestBodies)
-            assertEquals(withTools(request, listOf(toolSearchDeclaration) + declaredTools(request)), resentRequest)
-        }
-
-    @Test
-    fun generateResponse_toolSearchInteractionOnModelWithoutToolSearch_returnsError() =
-        runBlocking {
-            val requestBodies = mutableListOf<String>()
-            val provider =
-                GeminiProviderImpl(
-                    createSequentialHttpClient(
-                        requestBodies,
-                        HttpStatusCode.OK to textResponse("interaction_2", "Which Alice?"),
                         HttpStatusCode.BadRequest to errorResponse(TOOL_SEARCH_NOT_SUPPORTED),
+                        HttpStatusCode.OK to textResponse("interaction_2", "Done"),
+                        HttpStatusCode.OK to textResponse("interaction_3", "Done again"),
                     ),
                     toolConverter,
                 )
-            sendUserMessage(provider, tools = listOf(generateImageTool), deferredTools = chatAppFunctions)
 
-            // The thread switches to a model without tool search, and the user sends two more messages.
             val response =
-                sendUserMessage(
-                    provider,
-                    MODEL_WITHOUT_TOOL_SEARCH,
-                    previousInteractionId = "interaction_2",
-                    tools = listOf(generateImageTool),
-                    deferredTools = chatAppFunctions,
-                )
+                sendUserMessage(provider, MODEL_WITHOUT_TOOL_SEARCH, tools = listOf(generateImageTool), toolSearch = chatAppToolSearch)
             val nextResponse =
                 sendUserMessage(
                     provider,
                     MODEL_WITHOUT_TOOL_SEARCH,
                     previousInteractionId = "interaction_2",
                     tools = listOf(generateImageTool),
-                    deferredTools = chatAppFunctions,
+                    toolSearch = chatAppToolSearch,
                 )
 
-            assertEquals(toolSearchRequiredError(MODEL_WITHOUT_TOOL_SEARCH), response)
-            assertEquals(toolSearchRequiredError(MODEL_WITHOUT_TOOL_SEARCH), nextResponse)
-            // Only the first of them reaches the API: without tool search the interaction can't continue either.
-            assertEquals(2, requestBodies.size)
-        }
-
-    @Test
-    fun generateResponse_unknownToolSearchInteractionOnModelWithoutToolSearch_returnsError() =
-        runBlocking {
-            val requestBodies = mutableListOf<String>()
-            val provider =
-                GeminiProviderImpl(
-                    createSequentialHttpClient(
-                        requestBodies,
-                        HttpStatusCode.BadRequest to errorResponse(TOOL_SEARCH_NOT_SUPPORTED),
-                        HttpStatusCode.BadRequest to errorResponse(TOOL_SEARCH_REQUIRED),
-                    ),
-                    toolConverter,
+            assertEquals(LlmResponse.Success("interaction_2", listOf(LlmResponsePart.Text("Done"))), response)
+            assertEquals(LlmResponse.Success("interaction_3", listOf(LlmResponsePart.Text("Done again"))), nextResponse)
+            assertFalse(provider.supportsToolSearch(MODEL_WITHOUT_TOOL_SEARCH))
+            assertEquals(3, requestBodies.size)
+            val (toolSearchRequest, resentRequest, nextRequest) = requests(requestBodies)
+            val requestInFull =
+                JsonObject(
+                    toolSearchRequest +
+                        mapOf(
+                            "generation_config" to buildJsonObject { put("tool_choice", "validated") },
+                            "tools" to
+                                buildJsonArray {
+                                    add(declaration(searchContactsTool))
+                                    add(declaration(sendMessageTool))
+                                    add(declaration(generateImageTool))
+                                },
+                        ),
                 )
-
-            // interaction_1 declared tool search before the app restarted, and the thread now uses a model without it.
-            val response =
-                sendUserMessage(provider, MODEL_WITHOUT_TOOL_SEARCH, tools = listOf(generateImageTool), deferredTools = chatAppFunctions)
-
-            assertEquals(toolSearchRequiredError(MODEL_WITHOUT_TOOL_SEARCH), response)
-            assertEquals(2, requestBodies.size)
+            assertEquals(requestInFull, resentRequest)
+            assertEquals(JsonObject(requestInFull + ("previous_interaction_id" to JsonPrimitive("interaction_2"))), nextRequest)
         }
 
     @Test
@@ -1805,16 +1730,7 @@ class GeminiProviderImplTest {
         /** The Gemini function name of `com.example.chatapp.ChatAppFunctionService#searchContacts`. */
         const val SEARCH_CONTACTS_NAME = "com_example_chatapp_ChatAppFunctionService_searchContacts"
 
-        /** The API's error for a request with tool search to a model without it, recorded on 2026-12-04. */
+        /** The API's error for a request with tool search to a model without it. */
         const val TOOL_SEARCH_NOT_SUPPORTED = "tool search is not supported for this model"
-
-        /** The error of Gemini 2.5 models for a request with tool search, recorded on 2026-12-04. */
-        const val TOOL_CALL_CONTEXT_CIRCULATION_NOT_ENABLED =
-            "Tool call context circulation is not enabled for models/gemini-2.5-flash-lite"
-
-        /** The API's error for a request without tool search that continues an interaction that declared it, recorded on 2026-12-04. */
-        const val TOOL_SEARCH_REQUIRED =
-            "tools must include tool_search when continuing an interaction that registered server-side tool_search; " +
-                "tools are not inherited from previous_interaction_id."
     }
 }
