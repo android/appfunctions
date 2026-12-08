@@ -16,6 +16,8 @@
 package com.example.chatapp.uicomponents
 
 import android.os.Build
+import android.util.Log
+import androidx.appfunctions.AppFunctionInvalidArgumentException
 import androidx.appfunctions.AppFunctionManager
 import androidx.appfunctions.ExperimentalAppFunctionsApi
 import androidx.compose.foundation.background
@@ -102,38 +104,40 @@ fun ChatScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    if (Build.VERSION.SDK_INT >= 37) {
+    val appFunctionManager =
+        remember(context) {
+            if (Build.VERSION.SDK_INT >= 37) AppFunctionManager.getInstance(context) else null
+        }
+    val appendDraftAdapter =
+        remember(appFunctionManager) {
+            if (Build.VERSION.SDK_INT >= 37) {
+                appFunctionManager?.getHandleAppFunctionRequestAdapter<AppendDraftMessageSignature>()
+            } else null
+        }
+
+    if (appFunctionManager != null && appendDraftAdapter != null) {
         LaunchedEffect(lifecycleOwner, viewModel) {
             try {
-                val appFunctionManager = AppFunctionManager.getInstance(context)
-                val adapter =
-                    appFunctionManager?.getHandleAppFunctionRequestAdapter<AppendDraftMessageSignature>()
-                if (appFunctionManager != null && adapter != null) {
-                    lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                        try {
-                            appFunctionManager.handleAppFunction(
-                                adapter.adapt { text ->
-                                    if (text.isBlank()) return@adapt false
-                                    viewModel.appendDraft(text)
-                                    true
-                                },
-                            )
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            // Fall back gracefully
-                        }
-                    }
+                lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    appFunctionManager.handleAppFunction(
+                        appendDraftAdapter.adapt { text ->
+                            if (text.isBlank()) {
+                                throw AppFunctionInvalidArgumentException("Draft text cannot be empty or blank")
+                            }
+                            viewModel.appendDraft(text)
+                            true
+                        },
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // Fall back gracefully
+                Log.w("ChatScreen", "Failed to handle activity app function", e)
             }
         }
     }
 
-    androidx.compose.runtime.LaunchedEffect(initialDraft) {
+    LaunchedEffect(initialDraft) {
         if (!initialDraft.isNullOrEmpty() && uiState.draftText.isEmpty()) {
             viewModel.updateDraft(initialDraft)
         }

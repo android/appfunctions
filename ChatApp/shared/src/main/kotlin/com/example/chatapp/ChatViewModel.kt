@@ -16,6 +16,7 @@
 package com.example.chatapp
 
 import android.net.Uri
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.chatapp.appfunctions.Recipient
@@ -29,8 +30,11 @@ import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -76,6 +80,7 @@ class ChatViewModel
     @AssistedInject
     constructor(
         @Assisted private val recipientId: String,
+        private val savedStateHandle: SavedStateHandle,
         private val messageRepository: MessageRepository,
         private val callManager: CallManager,
         private val recipientsRepository: RecipientsRepository,
@@ -98,7 +103,17 @@ class ChatViewModel
                 }
 
         private val _uiState = MutableStateFlow(ChatbotUiState())
-        val uiState: StateFlow<ChatbotUiState> = _uiState.asStateFlow()
+        val uiState: StateFlow<ChatbotUiState> =
+            combine(
+                _uiState,
+                savedStateHandle.getStateFlow(KEY_DRAFT_TEXT, ""),
+            ) { state, draft ->
+                state.copy(draftText = draft)
+            }.stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = ChatbotUiState(),
+            )
 
         val activeCall: StateFlow<Recipient?> = callManager.activeCall
 
@@ -116,14 +131,19 @@ class ChatViewModel
         }
 
         fun updateDraft(text: String) {
-            _uiState.update { it.copy(draftText = text) }
+            savedStateHandle[KEY_DRAFT_TEXT] = text
         }
 
         fun appendDraft(text: String) {
-            _uiState.update { current ->
-                val newDraft = if (current.draftText.isBlank()) text else "${current.draftText} $text"
-                current.copy(draftText = newDraft)
-            }
+            val currentDraft = savedStateHandle.get<String>(KEY_DRAFT_TEXT).orEmpty()
+            val trimmedCurrent = currentDraft.trimEnd()
+            val trimmedText = text.trim()
+            val newDraft = if (trimmedCurrent.isEmpty()) trimmedText else "$trimmedCurrent $trimmedText"
+            savedStateHandle[KEY_DRAFT_TEXT] = newDraft
+        }
+
+        companion object {
+            private const val KEY_DRAFT_TEXT = "key_draft_text"
         }
 
         fun startCall() {
