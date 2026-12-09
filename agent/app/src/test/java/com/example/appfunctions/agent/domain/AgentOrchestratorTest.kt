@@ -29,6 +29,7 @@ import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
 import androidx.core.net.toUri
 import com.example.appfunctions.agent.data.AgentInternalTools
+import com.example.appfunctions.agent.data.AgentInternalTools.Companion.EXPAND_APP
 import com.example.appfunctions.agent.data.AgentInternalTools.Companion.EXPAND_FUNCTION_DECLARATIONS
 import com.example.appfunctions.agent.data.AgentInternalTools.Companion.EXPAND_TOOL_DESCRIPTION
 import com.example.appfunctions.agent.data.FakeResultImageReader
@@ -982,6 +983,241 @@ class AgentOrchestratorTest {
             }
         }
 
+    @Test
+    fun `tool search loads the functions of an app with expand_app and keeps the declared tools unchanged`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Create a note")
+            val thread = createThread(threadId, llmModel = LlmModel(LlmProviderName.GEMINI, TOOL_SEARCH_MODEL))
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider, progressiveToolDisclosure = true)
+            every { llmProvider.supportsToolSearch(TOOL_SEARCH_MODEL) } returns true
+            mockToolSearchTools()
+            mockToolExecution()
+            mockExpandAppExecution()
+
+            val capturedTools = mutableListOf<List<AppFunctionMetadata>>()
+            val capturedToolSearches = mutableListOf<ToolSearch?>()
+            val capturedInputs = mutableListOf<LlmInput>()
+            val statusesAtCall = mutableListOf<AgentStatus>()
+            mockLlmResponsesWithToolSearch(
+                llmProvider,
+                capturedTools,
+                capturedToolSearches,
+                capturedInputs,
+                statusesAtCall,
+                success("i1", expandAppCall()),
+                success("i2", LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, emptyMap(), "c2")),
+                LlmResponse.Success("i3", listOf(LlmResponsePart.Text("Done"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            verify {
+                getAppFunctionsUseCase(
+                    GetAppFunctionsParams(
+                        targetPackageNames = null,
+                        isEnabled = true,
+                        isConnected = true,
+                        includeInternalTools = true,
+                        progressiveToolDisclosure = false,
+                        toolSearch = true,
+                    ),
+                )
+            }
+            // Only the agent's own tools are declared, also after expand_app loaded the notes app's functions.
+            assertEquals(listOf(listOf(generateImageTool), listOf(generateImageTool), listOf(generateImageTool)), capturedTools)
+            val toolSearch = ToolSearch(tool = expandAppTool, loadableTools = listOf(createNoteTool))
+            assertEquals(listOf(toolSearch, toolSearch, toolSearch), capturedToolSearches)
+            assertEquals(
+                listOf(
+                    LlmInput.UserMessage("Create a note"),
+                    LlmInput.ToolResponse(
+                        listOf(
+                            ToolOutput(
+                                functionId = EXPAND_APP,
+                                callId = "c1",
+                                result = EXPAND_APP_RESULT,
+                                loadedTools = listOf(createNoteTool),
+                            ),
+                        ),
+                    ),
+                    LlmInput.ToolResponse(listOf(ToolOutput(functionId = CREATE_NOTE, callId = "c2", result = "{\"ok\":true}"))),
+                ),
+                capturedInputs,
+            )
+            assertEquals(
+                listOf(
+                    AgentStatus.CheckingCapabilities,
+                    AgentStatus.ExploringApps(listOf(NOTES_PKG)),
+                    AgentStatus.InvokingTool(CREATE_NOTE, NOTES_PKG),
+                ),
+                statusesAtCall,
+            )
+            assertEquals(AgentStatus.Idle, agentOrchestrator.status.value)
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = "Done",
+                    processingStatus = MessageProcessingStatus.PROCESSED,
+                    attachments = any(),
+                )
+            }
+        }
+
+    @Test
+    fun `the message after the provider finds out that the model lacks tool search uses the discovery tools`() =
+        runTest {
+            val threadId = "thread_1"
+            val first = createUserMessage(threadId, "Create a note", messageId = "msg_1")
+            val second = createUserMessage(threadId, "Create another", messageId = "msg_2")
+            val thread = createThread(threadId)
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, first, thread, llmProvider = llmProvider, progressiveToolDisclosure = true)
+            coEvery { observePendingMessagesUseCase(threadId) } returns
+                flow {
+                    delay(10)
+                    emit(first)
+                    delay(10)
+                    emit(second)
+                }
+            // The provider finds out during the first message that the model doesn't support tool search.
+            every { llmProvider.supportsToolSearch(any()) } returnsMany listOf(true, false)
+            mockProgressiveTools()
+            mockToolSearchTools()
+
+            val capturedTools = mutableListOf<List<AppFunctionMetadata>>()
+            val capturedToolSearches = mutableListOf<ToolSearch?>()
+            mockLlmResponsesWithToolSearch(
+                llmProvider,
+                capturedTools,
+                capturedToolSearches,
+                mutableListOf(),
+                mutableListOf(),
+                LlmResponse.Success("i1", listOf(LlmResponsePart.Text("One"))),
+                LlmResponse.Success("i2", listOf(LlmResponsePart.Text("Two"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(
+                listOf(ToolSearch(tool = expandAppTool, loadableTools = listOf(createNoteTool)), null),
+                capturedToolSearches,
+            )
+            assertEquals(
+                listOf(listOf(generateImageTool), listOf(expandToolDescriptionTool, expandFunctionDeclarationsTool)),
+                capturedTools,
+            )
+        }
+
+    @Test
+    fun `tool search is not checked when progressive disclosure is disabled`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Create a note")
+            val thread = createThread(threadId, llmModel = LlmModel(LlmProviderName.GEMINI, TOOL_SEARCH_MODEL))
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider, progressiveToolDisclosure = false)
+            every { llmProvider.supportsToolSearch(any()) } returns true
+            mockAppFunctions(listOf(generateImageTool, createNoteTool))
+
+            val capturedTools = mutableListOf<List<AppFunctionMetadata>>()
+            val capturedToolSearches = mutableListOf<ToolSearch?>()
+            mockLlmResponsesWithToolSearch(
+                llmProvider,
+                capturedTools,
+                capturedToolSearches,
+                mutableListOf(),
+                mutableListOf(),
+                LlmResponse.Success("i1", listOf(LlmResponsePart.Text("Ok"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            verify(exactly = 0) { llmProvider.supportsToolSearch(any()) }
+            assertEquals(listOf(listOf(generateImageTool, createNoteTool)), capturedTools)
+            assertEquals(listOf<ToolSearch?>(null), capturedToolSearches)
+        }
+
+    @Test
+    fun `tool search is not checked for a message targeting an app`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Create a note", targetPackageName = NOTES_PKG)
+            val thread = createThread(threadId, llmModel = LlmModel(LlmProviderName.GEMINI, TOOL_SEARCH_MODEL))
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider, progressiveToolDisclosure = true)
+            every { llmProvider.supportsToolSearch(any()) } returns true
+            mockAppFunctions(listOf(generateImageTool, createNoteTool))
+
+            val capturedTools = mutableListOf<List<AppFunctionMetadata>>()
+            val capturedToolSearches = mutableListOf<ToolSearch?>()
+            mockLlmResponsesWithToolSearch(
+                llmProvider,
+                capturedTools,
+                capturedToolSearches,
+                mutableListOf(),
+                mutableListOf(),
+                LlmResponse.Success("i1", listOf(LlmResponsePart.Text("Ok"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            verify(exactly = 0) { llmProvider.supportsToolSearch(any()) }
+            assertEquals(listOf(listOf(generateImageTool, createNoteTool)), capturedTools)
+            assertEquals(listOf<ToolSearch?>(null), capturedToolSearches)
+        }
+
+    @Test
+    fun `calling a function that tool search did not load returns a recoverable result that points to expand_app`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Delete my note")
+            val thread = createThread(threadId, llmModel = LlmModel(LlmProviderName.GEMINI, TOOL_SEARCH_MODEL))
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider, progressiveToolDisclosure = true)
+            every { llmProvider.supportsToolSearch(any()) } returns true
+            mockToolSearchTools()
+
+            val capturedInputs = mutableListOf<LlmInput>()
+            mockLlmResponsesWithToolSearch(
+                llmProvider,
+                mutableListOf(),
+                mutableListOf(),
+                capturedInputs,
+                mutableListOf(),
+                success("i1", LlmResponsePart.UnknownToolCall("notes_deleteNote", "c1")),
+                LlmResponse.Success("i2", listOf(LlmResponsePart.Text("Done"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(
+                LlmInput.ToolResponse(
+                    listOf(
+                        ToolOutput(
+                            functionId = "notes_deleteNote",
+                            callId = "c1",
+                            result =
+                                "{\"error\":\"Function 'notes_deleteNote' is not loaded. Call expand_app(package_name) to load the " +
+                                    "functions of its app before calling it.\"}",
+                        ),
+                    ),
+                ),
+                capturedInputs[1],
+            )
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = "Done",
+                    processingStatus = MessageProcessingStatus.PROCESSED,
+                    attachments = any(),
+                )
+            }
+        }
+
     private val createNoteTool by lazy { createMockTool(NOTES_PKG, CREATE_NOTE) }
     private val expandToolDescriptionTool by lazy {
         createMockTool(AgentInternalTools.INTERNAL_TOOL_PACKAGE, EXPAND_TOOL_DESCRIPTION)
@@ -990,6 +1226,7 @@ class AgentOrchestratorTest {
         createMockTool(AgentInternalTools.INTERNAL_TOOL_PACKAGE, EXPAND_FUNCTION_DECLARATIONS)
     }
     private val generateImageTool by lazy { createMockTool(AgentInternalTools.INTERNAL_TOOL_PACKAGE, GENERATE_IMAGE) }
+    private val expandAppTool by lazy { createMockTool(AgentInternalTools.INTERNAL_TOOL_PACKAGE, EXPAND_APP) }
 
     /** The type of an [AppFunctionUriGrant] in the metadata of a function. */
     private val uriGrantType =
@@ -1019,6 +1256,19 @@ class AgentOrchestratorTest {
             )
         every { getAppFunctionsUseCase(match { !it.progressiveToolDisclosure }) } returns
             flowOf(listOf(createNoteTool).groupBy(AppFunctionMetadata::packageMetadata))
+    }
+
+    /** Tool search requests get the agent's tools and the app functions together with the tool search tool. */
+    private fun mockToolSearchTools() {
+        every { getAppFunctionsUseCase(match { it.toolSearch }) } returns
+            flowOf(listOf(generateImageTool, createNoteTool, expandAppTool).groupBy(AppFunctionMetadata::packageMetadata))
+    }
+
+    /** expand_app returns the instructions of the notes app and loads its functions. */
+    private fun mockExpandAppExecution() {
+        coEvery {
+            executeAppFunctionUseCase(function = expandAppTool, parameters = any(), threadId = any())
+        } returns ExecuteAppFunctionResult.ToolsDiscovered(EXPAND_APP_RESULT, listOf(createNoteTool))
     }
 
     private fun mockToolExecution() {
@@ -1064,6 +1314,40 @@ class AgentOrchestratorTest {
         interactionId: String,
         part: LlmResponsePart,
     ) = LlmResponse.Success(interactionId, listOf(part))
+
+    /** Like [mockLlmResponses], and also captures the tool search of each call. */
+    private fun mockLlmResponsesWithToolSearch(
+        llmProvider: LlmProvider,
+        capturedTools: MutableList<List<AppFunctionMetadata>>,
+        capturedToolSearches: MutableList<ToolSearch?>,
+        capturedInputs: MutableList<LlmInput>,
+        statusesAtCall: MutableList<AgentStatus>,
+        vararg responses: LlmResponse,
+    ) {
+        val queue = ArrayDeque(responses.toList())
+        coEvery {
+            llmProvider.generateResponse(
+                any(),
+                capture(capturedInputs),
+                capture(capturedTools),
+                any(),
+                any(),
+                any(),
+                captureNullable(capturedToolSearches),
+            )
+        } answers {
+            statusesAtCall.add(agentOrchestrator.status.value)
+            queue.removeFirst()
+        }
+    }
+
+    private fun expandAppCall() =
+        LlmResponsePart.ToolCall(
+            packageName = AgentInternalTools.INTERNAL_TOOL_PACKAGE,
+            functionId = EXPAND_APP,
+            arguments = mapOf(ToolDiscoveryTools.PARAM_PACKAGE_NAME to NOTES_PKG),
+            callId = "c1",
+        )
 
     private fun expandToolDescriptionCall() =
         LlmResponsePart.ToolCall(
@@ -1199,6 +1483,8 @@ class AgentOrchestratorTest {
         coEvery { settingsRepository.progressiveToolDisclosure } returns
             flowOf(progressiveToolDisclosure)
         coEvery { llmProviderFactory.getProvider(LlmProviderName.GEMINI) } returns llmProvider
+        // Without tool search, progressive disclosure uses the discovery tools.
+        every { llmProvider.supportsToolSearch(any()) } returns false
     }
 
     private fun setupTwoStepToolCallAndExecution(
@@ -1261,5 +1547,7 @@ class AgentOrchestratorTest {
         const val GENERATE_IMAGE = "generateImage"
         const val WALLPAPER_PKG = "com.example.wallpaper"
         const val SET_WALLPAPER = "setWallpaper"
+        const val TOOL_SEARCH_MODEL = "gemini-3.6-flash"
+        const val EXPAND_APP_RESULT = "{\"instructions\":\"Notes app\"}"
     }
 }

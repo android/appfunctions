@@ -38,6 +38,7 @@ class FakeLlmProvider : LlmProvider {
         apiKey: String,
         modelName: String,
         serviceTier: ServiceTier,
+        toolSearch: ToolSearch?,
     ): LlmResponse {
         capturedPreviousInteractionId = previousInteractionId
         if (input is LlmInput.UserMessage) {

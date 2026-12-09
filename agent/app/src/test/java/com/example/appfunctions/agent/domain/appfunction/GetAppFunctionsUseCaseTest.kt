@@ -133,6 +133,30 @@ class GetAppFunctionsUseCaseTest {
         }
 
     @Test
+    fun `toolSearch returns app functions and internal tools together with the tool search tool`() =
+        runTest {
+            val notesPkg = createPackage("com.example.notes")
+            val internalPkg = createPackage(AgentInternalTools.INTERNAL_TOOL_PACKAGE)
+            val notesTool = createTool(notesPkg, "createNote")
+            val internalTool = createTool(internalPkg, "generateImage")
+            val toolSearchTool = createTool(internalPkg, AgentInternalTools.EXPAND_APP)
+
+            coEvery { appFunctionManager.searchAppFunctions(any()) } returns listOf(notesTool)
+            every { agentInternalTools.getInternalToolsMetadata() } returns
+                listOf(internalTool to createState(internalTool.name, isEnabled = true))
+            coEvery {
+                agentInternalTools.buildToolSearchTool(mapOf(notesPkg to listOf(notesTool)))
+            } returns toolSearchTool
+
+            val result = useCase(GetAppFunctionsParams(toolSearch = true)).first()
+
+            assertEquals(
+                mapOf(notesPkg to listOf(notesTool), internalPkg to listOf(internalTool, toolSearchTool)),
+                result,
+            )
+        }
+
+    @Test
     fun `includeInternalTools false excludes internal tools`() =
         runTest {
             val notesPkg = createPackage("com.example.notes")

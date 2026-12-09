@@ -26,6 +26,7 @@ import com.example.appfunctions.agent.domain.LlmResponse
 import com.example.appfunctions.agent.domain.LlmResponsePart
 import com.example.appfunctions.agent.domain.ToolOutput
 import com.example.appfunctions.agent.domain.ToolOutputImage
+import com.example.appfunctions.agent.domain.ToolSearch
 import com.example.appfunctions.agent.domain.resolveDefaultModel
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -38,6 +39,7 @@ import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import io.mockk.every
 import io.mockk.mockkStatic
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -160,11 +162,12 @@ class GeminiProviderImplTest {
         }
     }
 
-    /** Sends [input] with [tools] to [modelName] and returns the body of the request. */
+    /** Sends [input] with [tools] and [toolSearch] to [modelName] and returns the body of the request. */
     private suspend fun sendInput(
         input: LlmInput,
         modelName: String = "test_model",
         tools: List<AppFunctionMetadata> = emptyList(),
+        toolSearch: ToolSearch? = null,
     ): String {
         val responseJson = buildJsonObject { put("id", "interaction_123") }.toString()
         val capturedRequestBodies = mutableListOf<String>()
@@ -178,6 +181,7 @@ class GeminiProviderImplTest {
             tools = tools,
             apiKey = "test_key",
             modelName = modelName,
+            toolSearch = toolSearch,
         )
 
         return capturedRequestBodies.single()
@@ -190,6 +194,24 @@ class GeminiProviderImplTest {
     ): JsonObject {
         val requestBody = Json.parseToJsonElement(sendInput(LlmInput.ToolResponse(listOf(output)), modelName)).jsonObject
         return requestBody["input"]!!.jsonArray.single().jsonObject
+    }
+
+    /** Sends a user message with [toolSearch] and returns the response, when the API answers with [responseJson]. */
+    private suspend fun receiveResponse(
+        responseJson: JsonObject,
+        toolSearch: ToolSearch? = null,
+    ): LlmResponse {
+        val httpClient = createMockHttpClient(HttpStatusCode.OK, responseJson.toString())
+        val provider = GeminiProviderImpl(httpClient, toolConverter)
+
+        return provider.generateResponse(
+            previousInteractionId = "interaction_1",
+            input = LlmInput.UserMessage("Hi"),
+            tools = emptyList(),
+            apiKey = "test_key",
+            modelName = "test_model",
+            toolSearch = toolSearch,
+        )
     }
 
     /** Captures the messages logged with [Log.d] from now on. */
@@ -251,6 +273,153 @@ class GeminiProviderImplTest {
     /** Returns the names of the models [GeminiProviderImpl.getAvailableModels] returns when the API lists [apiModelIds]. */
     private suspend fun availableModelNames(apiModelIds: List<String>): List<String> =
         providerListing(apiModelIds).getAvailableModels("test_key").map { it.modelName }
+
+    /** Returns a client with the JSON content negotiation of the other clients, which sends requests to [engine]. */
+    private fun createJsonHttpClient(engine: MockEngine): HttpClient =
+        HttpClient(engine) {
+            install(ContentNegotiation) {
+                json(
+                    Json {
+                        ignoreUnknownKeys = true
+                        isLenient = true
+                    },
+                )
+            }
+        }
+
+    /**
+     * Returns a client that answers the requests in turn with [responses], each an HTTP status and a body, and adds
+     * the body of each request to [capturedRequestBodies].
+     */
+    private fun createSequentialHttpClient(
+        capturedRequestBodies: MutableList<String>,
+        vararg responses: Pair<HttpStatusCode, JsonObject>,
+    ): HttpClient {
+        val remainingResponses = ArrayDeque(responses.toList())
+        return createJsonHttpClient(
+            MockEngine { request ->
+                capturedRequestBodies.add((request.body as TextContent).text)
+                val (status, responseJson) = remainingResponses.removeFirst()
+                respond(
+                    content = responseJson.toString(),
+                    status = status,
+                    headers = headersOf("Content-Type", ContentType.Application.Json.toString()),
+                )
+            },
+        )
+    }
+
+    /** Sends a user message with [provider], with the defaults of [sendInput], and returns the response. */
+    private suspend fun sendUserMessage(
+        provider: GeminiProviderImpl,
+        modelName: String = "test_model",
+        previousInteractionId: String? = "interaction_1",
+        tools: List<AppFunctionMetadata> = emptyList(),
+        toolSearch: ToolSearch? = null,
+    ): LlmResponse =
+        provider.generateResponse(
+            previousInteractionId = previousInteractionId,
+            input = LlmInput.UserMessage("Hi"),
+            tools = tools,
+            apiKey = "test_key",
+            modelName = modelName,
+            toolSearch = toolSearch,
+        )
+
+    /** Returns a function of [packageName] with [id] and [parameters]. */
+    private fun appFunction(
+        packageName: String,
+        id: String,
+        parameters: List<AppFunctionParameterMetadata> = emptyList(),
+    ): AppFunctionMetadata =
+        AppFunctionMetadata(
+            id = id,
+            packageName = packageName,
+            isEnabled = true,
+            schema = null,
+            parameters = parameters,
+            response =
+                AppFunctionResponseMetadata(
+                    valueType = AppFunctionStringTypeMetadata(isNullable = false),
+                    description = "",
+                ),
+            components = AppFunctionComponentsMetadata(emptyMap()),
+            description = "",
+            deprecation = null,
+        )
+
+    /** The agent's own generateImage tool, which stays declared in full while the app functions are loaded with tool search. */
+    private val generateImageTool = appFunction(AgentInternalTools.INTERNAL_TOOL_PACKAGE, "generateImage")
+
+    /** A function whose Gemini function name is [SEARCH_CONTACTS_NAME]. */
+    private val searchContactsTool = appFunction(CHAT_APP_PACKAGE, "com.example.chatapp.ChatAppFunctionService#searchContacts")
+
+    private val sendMessageTool = appFunction(CHAT_APP_PACKAGE, "com.example.chatapp.ChatAppFunctionService#sendMessage")
+
+    /** The app functions that the tests load with tool search. */
+    private val chatAppFunctions = listOf(searchContactsTool, sendMessageTool)
+
+    /** The tool the model calls to load the functions of the app named by its `package_name` argument. */
+    private val expandAppTool =
+        appFunction(
+            AgentInternalTools.INTERNAL_TOOL_PACKAGE,
+            "expand_app",
+            parameters =
+                listOf(
+                    AppFunctionParameterMetadata(
+                        name = "package_name",
+                        isRequired = true,
+                        dataType = AppFunctionStringTypeMetadata(isNullable = false),
+                        description = "The package name of the app.",
+                    ),
+                ),
+        )
+
+    /** Tool search with [expandAppTool], which loads [chatAppFunctions]. */
+    private val chatAppToolSearch = ToolSearch(tool = expandAppTool, loadableTools = chatAppFunctions)
+
+    /** Returns the declaration of [tool] in a request's `tools`. */
+    private fun declaration(tool: AppFunctionMetadata): JsonObject =
+        buildJsonObject {
+            put("type", "function")
+            toolConverter.convert(tool).forEach { (key, value) -> put(key, value) }
+        }
+
+    /** Returns the requests whose bodies are [requestBodies]. */
+    private fun requests(requestBodies: List<String>): List<JsonObject> = requestBodies.map { Json.parseToJsonElement(it).jsonObject }
+
+    /** Returns the error the API answers a request it rejects with: [message]. */
+    private fun errorResponse(message: String): JsonObject =
+        buildJsonObject {
+            put(
+                "error",
+                buildJsonObject {
+                    put("message", message)
+                    put("code", "invalid_request")
+                },
+            )
+        }
+
+    /** Returns the completed interaction [interactionId], which answers with [text]. */
+    private fun textResponse(
+        interactionId: String,
+        text: String,
+    ): JsonObject =
+        buildJsonObject {
+            put("id", interactionId)
+            put("status", "completed")
+            put(
+                "steps",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("type", "model_output")
+                            put("content", buildJsonArray { add(textContent(text)) })
+                        },
+                    )
+                },
+            )
+        }
 
     @Test
     fun generateResponse_apiError_returnsError() =
@@ -997,6 +1166,389 @@ class GeminiProviderImplTest {
         }
 
     @Test
+    fun generateResponse_withTools_sendsValidatedToolChoice() =
+        runBlocking {
+            val tool =
+                AppFunctionMetadata(
+                    id = "my_function",
+                    packageName = "com.example",
+                    isEnabled = true,
+                    schema = null,
+                    parameters = emptyList(),
+                    response =
+                        AppFunctionResponseMetadata(
+                            valueType = AppFunctionStringTypeMetadata(isNullable = false),
+                            description = "",
+                        ),
+                    components = AppFunctionComponentsMetadata(emptyMap()),
+                    description = "",
+                    deprecation = null,
+                )
+
+            val requestBody = sendInput(LlmInput.UserMessage("Hi"), tools = listOf(tool))
+
+            assertEquals(
+                buildJsonObject { put("tool_choice", "validated") },
+                Json.parseToJsonElement(requestBody).jsonObject["generation_config"],
+            )
+        }
+
+    @Test
+    fun generateResponse_thoughtWithSummary_returnsThoughtPart() =
+        runBlocking {
+            val response =
+                receiveResponse(
+                    buildJsonObject {
+                        put("id", "interaction_123")
+                        put("status", "completed")
+                        put(
+                            "steps",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("type", "thought")
+                                        put("signature", "EtUCCtICAVjVB3swuhtleBoo")
+                                        put("summary", buildJsonArray { add(textContent("Checking the forecast for Paris.")) })
+                                    },
+                                )
+                                add(
+                                    buildJsonObject {
+                                        put("type", "model_output")
+                                        put("content", buildJsonArray { add(textContent("It's sunny in Paris.")) })
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+
+            assertEquals(
+                LlmResponse.Success(
+                    interactionId = "interaction_123",
+                    parts =
+                        listOf(
+                            LlmResponsePart.Thought("Checking the forecast for Paris."),
+                            LlmResponsePart.Text("It's sunny in Paris."),
+                        ),
+                ),
+                response,
+            )
+        }
+
+    @Test
+    fun generateResponse_incompleteStatus_returnsErrorWithPartialText() =
+        runBlocking {
+            val response =
+                receiveResponse(
+                    buildJsonObject {
+                        put("id", "interaction_123")
+                        put("status", "incomplete")
+                        put(
+                            "steps",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("type", "model_output")
+                                        put(
+                                            "content",
+                                            buildJsonArray {
+                                                add(textContent("I'll check the weather in both cities."))
+                                                add(textContent("First, Paris:"))
+                                            },
+                                        )
+                                    },
+                                )
+                                add(
+                                    buildJsonObject {
+                                        put("type", "function_call")
+                                        put("name", "get_weather")
+                                        put("id", "call_1")
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+
+            assertEquals(
+                LlmResponse.Error(
+                    "Gemini's response was cut off (status: incomplete). Partial response:\n\n" +
+                        "I'll check the weather in both cities.\nFirst, Paris:",
+                ),
+                response,
+            )
+        }
+
+    @Test
+    fun generateResponse_incompleteStatusWithoutText_returnsErrorWithoutPartialResponse() =
+        runBlocking {
+            val response =
+                receiveResponse(
+                    buildJsonObject {
+                        put("id", "interaction_123")
+                        put("status", "incomplete")
+                        put(
+                            "steps",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("type", "thought")
+                                        put("signature", "ErcBCrQBAVjVB3uMMhxOvMSy")
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+
+            assertEquals(LlmResponse.Error("Gemini's response was cut off (status: incomplete)."), response)
+        }
+
+    @Test
+    fun generateResponse_failedOrCancelledStatus_returnsErrorNamingStatus() =
+        runBlocking {
+            for (status in listOf("failed", "cancelled")) {
+                val response =
+                    receiveResponse(
+                        buildJsonObject {
+                            put("id", "interaction_123")
+                            put("status", status)
+                        },
+                    )
+
+                assertEquals(
+                    status,
+                    LlmResponse.Error("Gemini interaction ended without a response (status: $status)."),
+                    response,
+                )
+            }
+        }
+
+    @Test
+    fun generateResponse_toolSearch_declaresClientToolSearchFirstWithoutLoadableToolsOrToolChoice() =
+        runBlocking {
+            val requestBody = sendInput(LlmInput.UserMessage("Hi"), tools = listOf(generateImageTool), toolSearch = chatAppToolSearch)
+
+            val request = Json.parseToJsonElement(requestBody).jsonObject
+            assertEquals(
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("type", "tool_search")
+                            put("execution", "client")
+                            toolConverter.convert(expandAppTool).forEach { (key, value) -> put(key, value) }
+                        },
+                    )
+                    add(declaration(generateImageTool))
+                },
+                request["tools"],
+            )
+            assertNull(request["generation_config"])
+        }
+
+    @Test
+    fun generateResponse_callOfToolSearchTool_returnsToolCall() =
+        runBlocking {
+            val response =
+                receiveResponse(
+                    buildJsonObject {
+                        put("id", "interaction_2")
+                        put("status", "requires_action")
+                        put(
+                            "steps",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("type", "function_call")
+                                        put("id", "call_1")
+                                        put("name", "expand_app")
+                                        put("arguments", buildJsonObject { put("package_name", CHAT_APP_PACKAGE) })
+                                    },
+                                )
+                            },
+                        )
+                    },
+                    toolSearch = chatAppToolSearch,
+                )
+
+            assertEquals(
+                LlmResponse.Success(
+                    interactionId = "interaction_2",
+                    parts =
+                        listOf(
+                            LlmResponsePart.ToolCall(
+                                packageName = AgentInternalTools.INTERNAL_TOOL_PACKAGE,
+                                functionId = expandAppTool.id,
+                                arguments = mapOf("package_name" to CHAT_APP_PACKAGE),
+                                callId = "call_1",
+                            ),
+                        ),
+                ),
+                response,
+            )
+        }
+
+    @Test
+    fun generateResponse_toolOutputWithLoadedTools_sendsResultTextFollowedByLoadedToolDeclarations() =
+        runBlocking {
+            val functionResult =
+                sendToolOutput(
+                    ToolOutput(functionId = expandAppTool.id, callId = "call_1", result = "Chat app", loadedTools = chatAppFunctions),
+                )
+
+            assertEquals(
+                buildJsonObject {
+                    put("type", "function_result")
+                    put("name", "expand_app")
+                    put("call_id", "call_1")
+                    put(
+                        "result",
+                        buildJsonArray {
+                            add(textContent("Chat app"))
+                            add(declaration(searchContactsTool))
+                            add(declaration(sendMessageTool))
+                        },
+                    )
+                },
+                functionResult,
+            )
+        }
+
+    @Test
+    fun generateResponse_namespacedCallOfLoadableTool_returnsToolCallAndRepeatsCalledNameInFunctionResult() =
+        runBlocking {
+            val namespacedName = "$CHAT_APP_PACKAGE:$SEARCH_CONTACTS_NAME"
+            val requestBodies = mutableListOf<String>()
+            val provider =
+                GeminiProviderImpl(
+                    createSequentialHttpClient(
+                        requestBodies,
+                        HttpStatusCode.OK to
+                            buildJsonObject {
+                                put("id", "interaction_2")
+                                put("status", "requires_action")
+                                put(
+                                    "steps",
+                                    buildJsonArray {
+                                        add(
+                                            buildJsonObject {
+                                                put("type", "function_call")
+                                                put("id", "call_1")
+                                                put("name", namespacedName)
+                                                put("arguments", buildJsonObject { put("query", "Alice") })
+                                            },
+                                        )
+                                    },
+                                )
+                            },
+                        HttpStatusCode.OK to textResponse("interaction_3", "Alice Smith is in your contacts."),
+                    ),
+                    toolConverter,
+                )
+
+            val response = sendUserMessage(provider, toolSearch = chatAppToolSearch)
+            val searchResult = ToolOutput(functionId = searchContactsTool.id, callId = "call_1", result = "Alice Smith")
+            provider.generateResponse(
+                previousInteractionId = "interaction_2",
+                input = LlmInput.ToolResponse(listOf(searchResult)),
+                tools = emptyList(),
+                apiKey = "test_key",
+                modelName = "test_model",
+                toolSearch = chatAppToolSearch,
+            )
+
+            assertEquals(
+                LlmResponse.Success(
+                    interactionId = "interaction_2",
+                    parts =
+                        listOf(
+                            LlmResponsePart.ToolCall(
+                                packageName = CHAT_APP_PACKAGE,
+                                functionId = searchContactsTool.id,
+                                arguments = mapOf("query" to "Alice"),
+                                callId = "call_1",
+                            ),
+                        ),
+                ),
+                response,
+            )
+            assertEquals(
+                buildJsonObject {
+                    put("type", "function_result")
+                    put("name", namespacedName)
+                    put("call_id", "call_1")
+                    put("result", "Alice Smith")
+                },
+                requests(requestBodies)[1]["input"]!!.jsonArray.single(),
+            )
+        }
+
+    @Test
+    fun generateResponse_modelWithoutToolSearch_resendsRequestWithToolsInFullAndRemembersModel() =
+        runBlocking {
+            val requestBodies = mutableListOf<String>()
+            val provider =
+                GeminiProviderImpl(
+                    createSequentialHttpClient(
+                        requestBodies,
+                        HttpStatusCode.BadRequest to errorResponse(TOOL_SEARCH_NOT_SUPPORTED),
+                        HttpStatusCode.OK to textResponse("interaction_2", "Done"),
+                        HttpStatusCode.OK to textResponse("interaction_3", "Done again"),
+                    ),
+                    toolConverter,
+                )
+
+            val response =
+                sendUserMessage(provider, MODEL_WITHOUT_TOOL_SEARCH, tools = listOf(generateImageTool), toolSearch = chatAppToolSearch)
+            val nextResponse =
+                sendUserMessage(
+                    provider,
+                    MODEL_WITHOUT_TOOL_SEARCH,
+                    previousInteractionId = "interaction_2",
+                    tools = listOf(generateImageTool),
+                    toolSearch = chatAppToolSearch,
+                )
+
+            assertEquals(LlmResponse.Success("interaction_2", listOf(LlmResponsePart.Text("Done"))), response)
+            assertEquals(LlmResponse.Success("interaction_3", listOf(LlmResponsePart.Text("Done again"))), nextResponse)
+            assertFalse(provider.supportsToolSearch(MODEL_WITHOUT_TOOL_SEARCH))
+            assertEquals(3, requestBodies.size)
+            val (toolSearchRequest, resentRequest, nextRequest) = requests(requestBodies)
+            val requestInFull =
+                JsonObject(
+                    toolSearchRequest +
+                        mapOf(
+                            "generation_config" to buildJsonObject { put("tool_choice", "validated") },
+                            "tools" to
+                                buildJsonArray {
+                                    add(declaration(searchContactsTool))
+                                    add(declaration(sendMessageTool))
+                                    add(declaration(generateImageTool))
+                                },
+                        ),
+                )
+            assertEquals(requestInFull, resentRequest)
+            assertEquals(JsonObject(requestInFull + ("previous_interaction_id" to JsonPrimitive("interaction_2"))), nextRequest)
+        }
+
+    @Test
+    fun generateResponse_cancelledRequest_rethrowsCancellationException() =
+        runBlocking {
+            val provider =
+                GeminiProviderImpl(createJsonHttpClient(MockEngine { _ -> throw CancellationException("Cancelled") }), toolConverter)
+
+            val exception =
+                try {
+                    sendUserMessage(provider)
+                    null
+                } catch (e: CancellationException) {
+                    e
+                }
+
+            assertEquals("Cancelled", exception?.message)
+        }
+
+    @Test
     fun getAvailableModels_returnsFilteredGeminiModels() =
         runBlocking {
             val responseJson =
@@ -1168,4 +1720,17 @@ class GeminiProviderImplTest {
 
             assertEquals(apiModelIds, modelNames)
         }
+
+    private companion object {
+        /** A model whose API answers that it doesn't support tool search. */
+        const val MODEL_WITHOUT_TOOL_SEARCH = "gemini-3.1-flash-lite"
+
+        const val CHAT_APP_PACKAGE = "com.example.chatapp"
+
+        /** The Gemini function name of `com.example.chatapp.ChatAppFunctionService#searchContacts`. */
+        const val SEARCH_CONTACTS_NAME = "com_example_chatapp_ChatAppFunctionService_searchContacts"
+
+        /** The API's error for a request with tool search to a model without it. */
+        const val TOOL_SEARCH_NOT_SUPPORTED = "tool search is not supported for this model"
+    }
 }
