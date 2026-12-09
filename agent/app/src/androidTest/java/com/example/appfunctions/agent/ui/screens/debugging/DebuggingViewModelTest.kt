@@ -50,8 +50,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -136,22 +135,19 @@ class DebuggingViewModelTest {
             val agentApp = awaitSupportedApp(fakeFunction.context.packageName)
             withContext(Dispatchers.Main) { viewModel.onAppSelected(agentApp) }
             val initialStatus = awaitFakeFunctionStatus { it != null }
-            assertTrue(
-                "fakeFunction should start enabled and global: $initialStatus",
-                initialStatus.isEnabled && !initialStatus.isDynamic,
-            )
+            assertEquals(AppFunctionStatus(isEnabled = true), initialStatus)
 
             val disabledStatus =
                 fakeFunction.setEnabledAndAwait(false) {
                     awaitFakeFunctionStatus { it?.isEnabled == false }
                 }
-            assertFalse("A disabled function can't run", disabledStatus.canRun)
+            assertEquals(AppFunctionStatus(isEnabled = false), disabledStatus)
 
             val enabledStatus =
                 fakeFunction.setEnabledAndAwait(true) {
                     awaitFakeFunctionStatus { it?.isEnabled == true }
                 }
-            assertTrue("A re-enabled global function can run", enabledStatus.canRun)
+            assertEquals(AppFunctionStatus(isEnabled = true), enabledStatus)
         }
 
     /** Waits until [packageName] is listed as an app with functions, then returns it. */

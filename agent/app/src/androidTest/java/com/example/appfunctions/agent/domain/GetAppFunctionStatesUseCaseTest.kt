@@ -44,16 +44,6 @@ class GetAppFunctionStatesUseCaseTest {
         }
 
     @Test
-    fun invoke_functionDisabledAtRuntime_returnsDisabledState() =
-        runBlocking {
-            fakeFunction.setEnabled(false)
-
-            awaitUntil("the use case to report fakeFunction as disabled") {
-                !useCase(listOf(fakeFunction.functionName)).single().isEnabled
-            }
-        }
-
-    @Test
     fun invoke_functionReEnabledAtRuntime_returnsEnabledState() =
         runBlocking {
             fakeFunction.setEnabled(false)

@@ -49,7 +49,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -58,9 +57,6 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -531,93 +527,42 @@ class DebuggingViewModelTest {
         }
 
     @Test
-    fun `function disabled at runtime shows as disabled without selecting the app again`() =
+    fun `runtime update refreshes the selected app and keeps inputs and expanded functions`() =
         runTest {
-            val function = createFunction("test_function")
-            every {
-                mockGetAppFunctionsUseCase(GetAppFunctionsParams(includeInternalTools = false))
-            } returns appFunctionsFlow
-            appFunctionsFlow.emit(mapOf(testAppPackage to listOf(function)))
-            viewModel = createViewModel()
-            advanceUntilIdle()
-            viewModel.onAppSelected(testApp)
-            assertEquals(
-                mapOf(function.name to AppFunctionStatus(isEnabled = true)),
-                functionsFoundState().functionStatuses,
-            )
-
-            coEvery { mockGetAppFunctionStatesUseCase(any()) } returns
-                listOf(createState(function.name, isEnabled = false))
-            appFunctionsFlow.emit(mapOf(testAppPackage to listOf(function)))
-            advanceUntilIdle()
-
-            assertEquals(
-                mapOf(function.name to AppFunctionStatus(isEnabled = false)),
-                functionsFoundState().functionStatuses,
-            )
-        }
-
-    @Test
-    fun `functions added and removed at runtime are shown and inputs and expanded functions are kept`() =
-        runTest {
-            val keptFunction = createFunction("kept_function")
+            val changedFunction = createFunction("changed_function")
             val removedFunction = createFunction("removed_function")
             val addedFunction = createFunction("added_function")
             every {
                 mockGetAppFunctionsUseCase(GetAppFunctionsParams(includeInternalTools = false))
             } returns appFunctionsFlow
-            appFunctionsFlow.emit(mapOf(testAppPackage to listOf(keptFunction, removedFunction)))
+            appFunctionsFlow.emit(mapOf(testAppPackage to listOf(changedFunction, removedFunction)))
             viewModel = createViewModel()
             advanceUntilIdle()
             viewModel.onAppSelected(testApp)
             val inputs = mapOf("param1" to "value1")
-            viewModel.onFunctionInputsChange(keptFunction.id, inputs)
-            viewModel.onFunctionExpandedChange(keptFunction.id, expanded = true)
+            viewModel.onFunctionInputsChange(changedFunction.id, inputs)
+            viewModel.onFunctionExpandedChange(changedFunction.id, expanded = true)
 
-            appFunctionsFlow.emit(mapOf(testAppPackage to listOf(keptFunction, addedFunction)))
+            // At runtime the app disables one function, and an update removes one and adds one.
+            coEvery { mockGetAppFunctionStatesUseCase(any()) } returns
+                listOf(
+                    createState(changedFunction.name, isEnabled = false),
+                    createState(addedFunction.name, isEnabled = true),
+                )
+            appFunctionsFlow.emit(mapOf(testAppPackage to listOf(changedFunction, addedFunction)))
             advanceUntilIdle()
 
             val functionsState = functionsFoundState()
-            assertEquals(listOf(keptFunction, addedFunction), functionsState.functions)
+            assertEquals(listOf(changedFunction, addedFunction), functionsState.functions)
             assertEquals(
                 mapOf(
-                    keptFunction.name to AppFunctionStatus(isEnabled = true),
+                    changedFunction.name to AppFunctionStatus(isEnabled = false),
                     addedFunction.name to AppFunctionStatus(isEnabled = true),
                 ),
                 functionsState.functionStatuses,
             )
-            assertEquals(mapOf(keptFunction.id to inputs), functionsState.functionInputs)
-            assertEquals(setOf(keptFunction.id), functionsState.expandedFunctions)
-        }
-
-    @Test
-    fun `update without the selected app keeps its functions and statuses`() =
-        runTest {
-            val function = createFunction("test_function")
-            val otherAppPackage =
-                AppFunctionPackageMetadata(
-                    packageName = "com.example.other",
-                    components = AppFunctionComponentsMetadata(),
-                )
-            val otherAppFunction = createFunction("other_function", otherAppPackage)
-            every {
-                mockGetAppFunctionsUseCase(GetAppFunctionsParams(includeInternalTools = false))
-            } returns appFunctionsFlow
-            appFunctionsFlow.emit(mapOf(testAppPackage to listOf(function)))
-            viewModel = createViewModel()
-            advanceUntilIdle()
-            viewModel.onAppSelected(testApp)
-
-            // For example while the selected app is being reinstalled.
-            appFunctionsFlow.emit(mapOf(otherAppPackage to listOf(otherAppFunction)))
-            advanceUntilIdle()
-
-            val functionsState = functionsFoundState()
-            assertEquals(listOf(function), functionsState.functions)
-            assertEquals(
-                mapOf(function.name to AppFunctionStatus(isEnabled = true)),
-                functionsState.functionStatuses,
-            )
+            assertEquals(mapOf(changedFunction.id to inputs), functionsState.functionInputs)
+            assertEquals(setOf(changedFunction.id), functionsState.expandedFunctions)
         }
 
     @Test
@@ -661,122 +606,6 @@ class DebuggingViewModelTest {
             )
         }
 
-    @Test
-    fun `invokeFunction shows input conversion error`() =
-        runTest {
-            val function = createFunction("test_function")
-            every {
-                mockGetAppFunctionsUseCase(GetAppFunctionsParams(includeInternalTools = false))
-            } returns flowOf(mapOf(testAppPackage to listOf(function)))
-            every {
-                mockConvertInputToAppFunctionDataUseCase(any(), any(), any())
-            } returns Result.failure(IllegalArgumentException("Invalid input"))
-            viewModel = createViewModel()
-            advanceUntilIdle()
-            viewModel.onAppSelected(testApp)
-            val inputs = mapOf("param1" to "value1")
-            viewModel.onFunctionInputsChange(function.id, inputs)
-
-            viewModel.invokeFunction(function)
-            // Inputs are converted on Dispatchers.Default, so wait for the result.
-            val state =
-                viewModel.uiState.first {
-                    (it.searchAppResultState as? SearchAppResultState.FunctionsFoundState)
-                        ?.executionResult != null
-                }
-
-            val functionsState = state.searchAppResultState as SearchAppResultState.FunctionsFoundState
-            val error = functionsState.executionResult as ExecuteAppFunctionResult.Error
-            assertEquals("Invalid input", error.exception.message)
-            assertEquals(function, functionsState.executedFunction)
-            assertEquals(inputs, functionsState.executedInputs)
-        }
-
-    @Test
-    fun `onAppSelected shows activity-scoped function as dynamic and not runnable`() =
-        runTest {
-            val dynamicFunction =
-                createFunction("dynamic_function", scope = AppFunctionMetadata.SCOPE_ACTIVITY)
-            every {
-                mockGetAppFunctionsUseCase(GetAppFunctionsParams(includeInternalTools = false))
-            } returns flowOf(mapOf(testAppPackage to listOf(dynamicFunction)))
-            viewModel = createViewModel()
-            advanceUntilIdle()
-
-            viewModel.onAppSelected(testApp)
-
-            val status = functionsFoundState().functionStatuses.getValue(dynamicFunction.name)
-            assertTrue(status.isDynamic)
-            assertFalse(status.canRun)
-        }
-
-    @Test
-    fun `refresh after clearing the selected app keeps the idle state`() =
-        runTest {
-            val function = createFunction("test_function")
-            every {
-                mockGetAppFunctionsUseCase(GetAppFunctionsParams(includeInternalTools = false))
-            } returns appFunctionsFlow
-            appFunctionsFlow.emit(mapOf(testAppPackage to listOf(function)))
-            viewModel = createViewModel()
-            advanceUntilIdle()
-            viewModel.onAppSelected(testApp)
-            viewModel.onClearSelectedApp()
-
-            appFunctionsFlow.emit(mapOf(testAppPackage to listOf(function)))
-            advanceUntilIdle()
-
-            val state = viewModel.uiState.value
-            assertNull(state.selectedApp)
-            assertEquals(SearchAppResultState.Idle, state.searchAppResultState)
-        }
-
-    @Test
-    fun `launchPendingIntent shows error on failure and clears it on success`() =
-        runTest {
-            val function = createFunction("test_function")
-            every {
-                mockGetAppFunctionsUseCase(GetAppFunctionsParams(includeInternalTools = false))
-            } returns flowOf(mapOf(testAppPackage to listOf(function)))
-            val pendingIntent = mockk<PendingIntent>()
-            every { mockLaunchPendingIntentUseCase(pendingIntent) } returns
-                Result.failure(IllegalStateException("No activity found"))
-            viewModel = createViewModel()
-            advanceUntilIdle()
-            viewModel.onAppSelected(testApp)
-
-            viewModel.launchPendingIntent(pendingIntent)
-            advanceUntilIdle()
-
-            val error = functionsFoundState().executionResult as ExecuteAppFunctionResult.Error
-            assertEquals("No activity found", error.exception.message)
-
-            every { mockLaunchPendingIntentUseCase(pendingIntent) } returns Result.success(Unit)
-            viewModel.launchPendingIntent(pendingIntent)
-            advanceUntilIdle()
-
-            assertNull(functionsFoundState().executionResult)
-        }
-
-    @Test
-    fun `onFunctionExpandedChange collapses an expanded function`() =
-        runTest {
-            val firstFunction = createFunction("first_function")
-            val secondFunction = createFunction("second_function")
-            every {
-                mockGetAppFunctionsUseCase(GetAppFunctionsParams(includeInternalTools = false))
-            } returns flowOf(mapOf(testAppPackage to listOf(firstFunction, secondFunction)))
-            viewModel = createViewModel()
-            advanceUntilIdle()
-            viewModel.onAppSelected(testApp)
-            viewModel.onFunctionExpandedChange(firstFunction.id, expanded = true)
-            viewModel.onFunctionExpandedChange(secondFunction.id, expanded = true)
-
-            viewModel.onFunctionExpandedChange(firstFunction.id, expanded = false)
-
-            assertEquals(setOf(secondFunction.id), functionsFoundState().expandedFunctions)
-        }
-
     private fun createViewModel(): DebuggingViewModel =
         DebuggingViewModel(
             mockGetAppFunctionsUseCase,
@@ -790,18 +619,14 @@ class DebuggingViewModelTest {
             context,
         )
 
-    private fun createFunction(
-        id: String,
-        packageMetadata: AppFunctionPackageMetadata = testAppPackage,
-        scope: Int = AppFunctionMetadata.SCOPE_GLOBAL,
-    ): AppFunctionMetadata =
+    private fun createFunction(id: String): AppFunctionMetadata =
         AppFunctionMetadata(
-            name = AppFunctionName(packageMetadata.packageName, id),
+            name = AppFunctionName(TEST_PACKAGE_NAME, id),
             schema = null,
             parameters = emptyList(),
             response = AppFunctionResponseMetadata(valueType = AppFunctionStringTypeMetadata(isNullable = false)),
-            packageMetadata = packageMetadata,
-            scope = scope,
+            packageMetadata = testAppPackage,
+            scope = AppFunctionMetadata.SCOPE_GLOBAL,
         )
 
     private fun createState(

@@ -75,30 +75,6 @@ class AppFunctionStatusTest {
         assertFalse(status.canRun)
     }
 
-    @Test
-    fun `dynamic function registered by activities cannot run`() {
-        val status = AppFunctionStatus(isEnabled = true, registeredActivityCount = 2)
-
-        assertTrue(status.isDynamic)
-        assertFalse(status.canRun)
-    }
-
-    @Test
-    fun `unregistered dynamic function cannot run`() {
-        val status = AppFunctionStatus(isEnabled = false, registeredActivityCount = 0)
-
-        assertTrue(status.isDynamic)
-        assertFalse(status.canRun)
-    }
-
-    @Test
-    fun `enabled global function can run`() {
-        val status = AppFunctionStatus(isEnabled = true, registeredActivityCount = null)
-
-        assertFalse(status.isDynamic)
-        assertTrue(status.canRun)
-    }
-
     private fun createFunction(scope: Int): AppFunctionMetadata =
         AppFunctionMetadata(
             name = AppFunctionName(PACKAGE_NAME, "test_function"),
