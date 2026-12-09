@@ -118,7 +118,7 @@ fun ChatScreen(
     if (appFunctionManager != null && appendDraftAdapter != null) {
         LaunchedEffect(lifecycleOwner, viewModel) {
             try {
-                lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                     appFunctionManager.handleAppFunction(
                         appendDraftAdapter.adapt { text ->
                             if (text.isBlank()) {

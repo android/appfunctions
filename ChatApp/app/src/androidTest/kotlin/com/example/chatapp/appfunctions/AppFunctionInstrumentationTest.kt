@@ -16,14 +16,17 @@
 package com.example.chatapp.appfunctions
 
 import android.content.Context
+import android.os.Build
 import androidx.appfunctions.AppFunctionData
 import androidx.appfunctions.AppFunctionInvalidArgumentException
 import androidx.appfunctions.AppFunctionManager
 import androidx.appfunctions.AppFunctionSearchSpec
 import androidx.appfunctions.ExecuteAppFunctionRequest
 import androidx.appfunctions.ExecuteAppFunctionResponse
+import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.example.chatapp.MainActivity
 import com.example.chatapp.data.MessageRepository
 import com.example.chatapp.data.RecipientsRepository
 import com.google.common.truth.Truth.assertThat
@@ -165,5 +168,37 @@ class AppFunctionInstrumentationTest {
                         endpointDisplayName = "alice@example.com",
                     ),
                 )
+        }
+
+    @Test
+    fun testAppendDraftMessage_activityScoped_success() =
+        runBlocking<Unit> {
+            if (Build.VERSION.SDK_INT >= 37) {
+                ActivityScenario.launch(MainActivity::class.java).use {
+                    val appendDraftMetadata =
+                        appFunctionManager
+                            .searchAppFunctions(
+                                AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
+                            )
+                            .firstOrNull { it.id.contains("appendDraft", ignoreCase = true) }
+
+                    if (appendDraftMetadata != null) {
+                        val request =
+                            ExecuteAppFunctionRequest(
+                                targetPackageName = context.packageName,
+                                appendDraftMetadata.id,
+                                AppFunctionData.Builder(
+                                    appendDraftMetadata.parameters,
+                                    appendDraftMetadata.components,
+                                )
+                                    .setString("messageText", "AppendDraftMessage test")
+                                    .build(),
+                            )
+
+                        val response = appFunctionManager.executeAppFunction(request)
+                        assertIs<ExecuteAppFunctionResponse.Success>(response)
+                    }
+                }
+            }
         }
 }
