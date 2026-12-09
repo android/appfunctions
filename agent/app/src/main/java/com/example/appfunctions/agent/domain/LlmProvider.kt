@@ -39,6 +39,15 @@ interface LlmProvider {
     suspend fun getAvailableModels(apiKey: String?): List<LlmModel> = emptyList()
 
     /**
+     * Whether [modelName] supports the provider's built-in tool search: [generateResponse] declares
+     * the [ToolSearch.tool] as the model's way to load functions, and the functions that tool loads
+     * ([ToolOutput.loadedTools]) stay callable for the rest of the conversation. A provider may only
+     * find out from the model's response that it can't; it then declares the
+     * [ToolSearch.loadableTools] in full and returns false for the model from then on.
+     */
+    fun supportsToolSearch(modelName: String): Boolean = false
+
+    /**
      * Generates a response from the LLM.
      *
      * @param previousInteractionId The ID of the previous interaction to continue the conversation.
@@ -48,6 +57,8 @@ interface LlmProvider {
      * @param apiKey The API key for the LLM provider.
      * @param modelName The name of the model to use.
      * @param serviceTier The processing tier to request for this call.
+     * @param toolSearch Lets the model load functions on demand when [supportsToolSearch] is true
+     *   for [modelName]. Otherwise its loadable tools are declared in full, like [tools].
      * @return The response from the LLM, including the new interaction ID.
      */
     suspend fun generateResponse(
@@ -57,8 +68,22 @@ interface LlmProvider {
         apiKey: String,
         modelName: String,
         serviceTier: ServiceTier = ServiceTier.STANDARD,
+        toolSearch: ToolSearch? = null,
     ): LlmResponse
 }
+
+/**
+ * A tool the model calls to load functions on demand, instead of seeing all of them up front.
+ *
+ * @property tool The tool the model calls to load functions. Its results carry the functions it
+ *   loaded in [ToolOutput.loadedTools].
+ * @property loadableTools Every function [tool] can load: calls to them resolve in this and later
+ *   requests, without declaring them.
+ */
+data class ToolSearch(
+    val tool: AppFunctionMetadata,
+    val loadableTools: List<AppFunctionMetadata>,
+)
 
 /**
  * Returns the model for new threads among [availableModels], the models this provider's
@@ -81,12 +106,15 @@ sealed class LlmInput {
  * Represents the result of a tool execution to be sent back to the LLM.
  *
  * @property images Images the tool returned, for the model to see together with [result].
+ * @property loadedTools Functions a [ToolSearch.tool] call loaded, for the model to call from now
+ *   on.
  */
 data class ToolOutput(
     val functionId: String,
     val callId: String,
     val result: String,
     val images: List<ToolOutputImage> = emptyList(),
+    val loadedTools: List<AppFunctionMetadata> = emptyList(),
 )
 
 /**
