@@ -89,6 +89,12 @@ class DebuggingViewModelTest {
             components = AppFunctionComponentsMetadata(),
         )
     private val testApp = AppInfo(TEST_PACKAGE_NAME, TEST_PACKAGE_NAME, null)
+    private val otherAppPackage =
+        AppFunctionPackageMetadata(
+            packageName = OTHER_PACKAGE_NAME,
+            components = AppFunctionComponentsMetadata(),
+        )
+    private val otherApp = AppInfo(OTHER_PACKAGE_NAME, OTHER_PACKAGE_NAME, null)
 
     /** The functions of all apps. Emit again to change them at runtime. */
     private val appFunctionsFlow =
@@ -606,6 +612,61 @@ class DebuggingViewModelTest {
             )
         }
 
+    @Test
+    fun `invokeFunction result is not shown after another app is selected`() =
+        runTest {
+            val function = createFunction("test_function")
+            every {
+                mockGetAppFunctionsUseCase(GetAppFunctionsParams(includeInternalTools = false))
+            } returns flowOf(mapOf(testAppPackage to listOf(function), otherAppPackage to emptyList()))
+            every {
+                mockConvertInputToAppFunctionDataUseCase(any(), any(), any())
+            } returns Result.success(AppFunctionData.EMPTY)
+            val executionStarted = CompletableDeferred<Unit>()
+            val pendingResult = CompletableDeferred<ExecuteAppFunctionResult>()
+            coEvery { mockExecuteAppFunctionUseCase(any(), any(), any()) } coAnswers {
+                executionStarted.complete(Unit)
+                pendingResult.await()
+            }
+            viewModel = createViewModel()
+            advanceUntilIdle()
+            viewModel.onAppSelected(testApp)
+
+            viewModel.invokeFunction(function)
+            // Inputs are converted on Dispatchers.Default, so wait for the execution to start.
+            executionStarted.await()
+            viewModel.onAppSelected(otherApp)
+            pendingResult.complete(ExecuteAppFunctionResult.Data(AppFunctionData.EMPTY, "{}"))
+            advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            assertEquals(otherApp, state.selectedApp)
+            assertEquals(SearchAppResultState.FunctionsFoundState(), state.searchAppResultState)
+        }
+
+    @Test
+    fun `launchPendingIntent error is not shown after another app is selected`() =
+        runTest {
+            val function = createFunction("test_function")
+            every {
+                mockGetAppFunctionsUseCase(GetAppFunctionsParams(includeInternalTools = false))
+            } returns flowOf(mapOf(testAppPackage to listOf(function), otherAppPackage to emptyList()))
+            val pendingIntent = mockk<PendingIntent>()
+            every { mockLaunchPendingIntentUseCase(pendingIntent) } returns
+                Result.failure(IllegalStateException("No activity found"))
+            viewModel = createViewModel()
+            advanceUntilIdle()
+            viewModel.onAppSelected(testApp)
+
+            viewModel.launchPendingIntent(pendingIntent)
+            viewModel.onAppSelected(otherApp)
+            advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            assertEquals(otherApp, state.selectedApp)
+            assertEquals(SearchAppResultState.FunctionsFoundState(), state.searchAppResultState)
+        }
+
     private fun createViewModel(): DebuggingViewModel =
         DebuggingViewModel(
             mockGetAppFunctionsUseCase,
@@ -643,5 +704,6 @@ class DebuggingViewModelTest {
 
     private companion object {
         const val TEST_PACKAGE_NAME = "com.example.app"
+        const val OTHER_PACKAGE_NAME = "com.example.other"
     }
 }

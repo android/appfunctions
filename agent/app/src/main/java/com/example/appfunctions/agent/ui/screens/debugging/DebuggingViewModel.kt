@@ -153,13 +153,18 @@ class DebuggingViewModel
                 }
             }
 
-        /** Applies [transform] to the functions state currently shown, if any. */
+        /**
+         * Applies [transform] to the functions state currently shown, if any. With a [packageName],
+         * only while that app is still selected, so that a late result doesn't show on another app.
+         */
         private fun updateFunctionsFoundState(
+            packageName: String? = null,
             transform: (SearchAppResultState.FunctionsFoundState) -> SearchAppResultState.FunctionsFoundState,
         ) {
             _uiState.update { state ->
                 val searchAppResultState = state.searchAppResultState
-                if (searchAppResultState is SearchAppResultState.FunctionsFoundState) {
+                val isAppSelected = packageName == null || state.selectedApp?.packageName == packageName
+                if (searchAppResultState is SearchAppResultState.FunctionsFoundState && isAppSelected) {
                     state.copy(searchAppResultState = transform(searchAppResultState))
                 } else {
                     state
@@ -241,7 +246,8 @@ class DebuggingViewModel
 
             val inputs = currentSearchAppResultState.functionInputs[function.id] ?: emptyMap()
             viewModelScope.launch {
-                // Results go to the latest state: the functions may have been refreshed meanwhile.
+                // Results go to the latest state, and only while the function's app is selected:
+                // the functions may have been refreshed, or another app selected, meanwhile.
                 try {
                     val appFunctionDataResult =
                         withContext(Dispatchers.Default) {
@@ -259,7 +265,7 @@ class DebuggingViewModel
                                     parameters = appFunctionData,
                                     threadId = DEBUG_THREAD_ID,
                                 )
-                            updateFunctionsFoundState {
+                            updateFunctionsFoundState(function.packageName) {
                                 it.copy(
                                     executionResult = result,
                                     executedFunction = function,
@@ -268,7 +274,7 @@ class DebuggingViewModel
                             }
                         }
                         .onFailure { error ->
-                            updateFunctionsFoundState {
+                            updateFunctionsFoundState(function.packageName) {
                                 it.copy(
                                     executionResult =
                                         ExecuteAppFunctionResult.Error(
@@ -282,7 +288,7 @@ class DebuggingViewModel
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    updateFunctionsFoundState {
+                    updateFunctionsFoundState(function.packageName) {
                         it.copy(
                             executionResult = ExecuteAppFunctionResult.Error(e),
                             executedFunction = function,
@@ -295,7 +301,12 @@ class DebuggingViewModel
 
         /** Clears the last execution result or error message. */
         fun clearResult() {
-            updateFunctionsFoundState {
+            clearResult(packageName = null)
+        }
+
+        /** Clears the last execution result, only while [packageName] is selected if it isn't null. */
+        private fun clearResult(packageName: String?) {
+            updateFunctionsFoundState(packageName) {
                 it.copy(
                     executionResult = null,
                     executedFunction = null,
@@ -306,11 +317,13 @@ class DebuggingViewModel
 
         /** Handles launching a PendingIntent. */
         fun launchPendingIntent(pendingIntent: PendingIntent) {
-            if (_uiState.value.searchAppResultState !is SearchAppResultState.FunctionsFoundState) return
+            val state = _uiState.value
+            val packageName = state.selectedApp?.packageName
+            if (state.searchAppResultState !is SearchAppResultState.FunctionsFoundState || packageName == null) return
             viewModelScope.launch {
                 val result = launchPendingIntentUseCase(pendingIntent)
                 if (result.isFailure) {
-                    updateFunctionsFoundState {
+                    updateFunctionsFoundState(packageName) {
                         it.copy(
                             executionResult =
                                 ExecuteAppFunctionResult.Error(
@@ -321,7 +334,7 @@ class DebuggingViewModel
                         )
                     }
                 } else {
-                    clearResult()
+                    clearResult(packageName)
                 }
             }
         }

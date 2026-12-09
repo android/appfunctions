@@ -31,6 +31,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -39,6 +40,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlin.time.Duration.Companion.seconds
 
 @RunWith(AndroidJUnit4::class)
 class GetAppFunctionsUseCaseTest {
@@ -122,7 +124,7 @@ class GetAppFunctionsUseCaseTest {
             try {
                 assertTrue(
                     "The first emission should contain fakeFunction",
-                    containsFakeFunction.receive(),
+                    withTimeout(30.seconds) { containsFakeFunction.receive() },
                 )
 
                 // The state change makes the flow emit again, without fakeFunction.

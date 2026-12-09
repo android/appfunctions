@@ -75,6 +75,20 @@ class AppFunctionStatusTest {
         assertFalse(status.canRun)
     }
 
+    @Test
+    fun `from activity-scoped function counts the activities that register it`() {
+        val function = createFunction(AppFunctionMetadata.SCOPE_ACTIVITY)
+
+        assertEquals(
+            AppFunctionStatus(isEnabled = true, registeredActivityCount = 2),
+            AppFunctionStatus.from(function, isEnabled = true, activityIds = setOf("first", "second")),
+        )
+        assertEquals(
+            AppFunctionStatus(isEnabled = false, registeredActivityCount = 0),
+            AppFunctionStatus.from(function, isEnabled = false, activityIds = emptySet<String>()),
+        )
+    }
+
     private fun createFunction(scope: Int): AppFunctionMetadata =
         AppFunctionMetadata(
             name = AppFunctionName(PACKAGE_NAME, "test_function"),

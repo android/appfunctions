@@ -16,6 +16,7 @@
 package com.example.appfunctions.agent.ui.screens.debugging
 
 import android.os.Build
+import androidx.annotation.VisibleForTesting
 import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.AppFunctionState
 import androidx.appfunctions.metadata.AppFunctionMetadata
@@ -93,15 +94,27 @@ data class AppFunctionStatus(
             function: AppFunctionMetadata,
             state: AppFunctionState,
         ): AppFunctionStatus =
-            AppFunctionStatus(
+            from(
+                function = function,
                 isEnabled = state.isEnabled,
+                // Activity-scoped functions exist only on API 37+.
+                activityIds = if (Build.VERSION.SDK_INT >= 37) state.activityIds else null,
+            )
+
+        /**
+         * Builds the status of [function] from whether it [isEnabled] and the [activityIds] of the
+         * activities that register it, or `null` if they can't be read.
+         */
+        @VisibleForTesting
+        internal fun from(
+            function: AppFunctionMetadata,
+            isEnabled: Boolean,
+            activityIds: Collection<*>?,
+        ): AppFunctionStatus =
+            AppFunctionStatus(
+                isEnabled = isEnabled,
                 registeredActivityCount =
-                    if (function.scope == AppFunctionMetadata.SCOPE_ACTIVITY) {
-                        // Activity-scoped functions exist only on API 37+.
-                        if (Build.VERSION.SDK_INT >= 37) state.activityIds?.size ?: 0 else 0
-                    } else {
-                        null
-                    },
+                    if (function.scope == AppFunctionMetadata.SCOPE_ACTIVITY) activityIds?.size ?: 0 else null,
             )
     }
 }
