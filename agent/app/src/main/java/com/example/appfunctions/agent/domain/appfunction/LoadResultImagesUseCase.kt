@@ -101,7 +101,7 @@ class LoadResultImagesUseCase
                     data = data,
                     name = PROPERTY_RETURN_VALUE,
                     type = function.response.valueType,
-                    components = function.components,
+                    components = function.packageMetadata.components,
                 )
             }
 

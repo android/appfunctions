@@ -15,8 +15,10 @@
  */
 package com.example.appfunctions.agent.data
 
+import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.metadata.AppFunctionComponentsMetadata
 import androidx.appfunctions.metadata.AppFunctionMetadata
+import androidx.appfunctions.metadata.AppFunctionPackageMetadata
 import androidx.appfunctions.metadata.AppFunctionParameterMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
@@ -155,13 +157,16 @@ abstract class LlmProviderIntegrationTestBase {
 
             val realTool =
                 AppFunctionMetadata(
-                    id = "com.example.appfunctions.agent.get_weather",
-                    packageName = "com.example.appfunctions.agent",
-                    isEnabled = true,
+                    name =
+                        AppFunctionName(
+                            packageName = "com.example.appfunctions.agent",
+                            functionIdentifier = "com.example.appfunctions.agent.get_weather",
+                        ),
                     schema = null,
                     parameters = listOf(parameter),
                     response = responseMetadata,
-                    components = components,
+                    packageMetadata =
+                        AppFunctionPackageMetadata(packageName = "com.example.appfunctions.agent", components = components),
                     description = "Gets the weather for a given location.",
                     deprecation = null,
                 )
@@ -209,13 +214,12 @@ abstract class LlmProviderIntegrationTestBase {
 
             val realTool =
                 AppFunctionMetadata(
-                    id = functionId,
-                    packageName = longPackageName,
-                    isEnabled = true,
+                    name = AppFunctionName(packageName = longPackageName, functionIdentifier = functionId),
                     schema = null,
                     parameters = listOf(parameter),
                     response = responseMetadata,
-                    components = components,
+                    packageMetadata =
+                        AppFunctionPackageMetadata(packageName = longPackageName, components = components),
                     description = "Greets the user with a message.",
                     deprecation = null,
                 )
@@ -266,13 +270,16 @@ abstract class LlmProviderIntegrationTestBase {
 
             val realTool =
                 AppFunctionMetadata(
-                    id = "com.example.appfunctions.agent.open_email",
-                    packageName = "com.example.appfunctions.agent",
-                    isEnabled = true,
+                    name =
+                        AppFunctionName(
+                            packageName = "com.example.appfunctions.agent",
+                            functionIdentifier = "com.example.appfunctions.agent.open_email",
+                        ),
                     schema = null,
                     parameters = listOf(parameter),
                     response = responseMetadata,
-                    components = components,
+                    packageMetadata =
+                        AppFunctionPackageMetadata(packageName = "com.example.appfunctions.agent", components = components),
                     description = "Opens the email app with a dynamic recipient.",
                     deprecation = null,
                 )
@@ -333,13 +340,16 @@ abstract class LlmProviderIntegrationTestBase {
 
             val realTool =
                 AppFunctionMetadata(
-                    id = "com.example.appfunctions.agent.get_weather",
-                    packageName = "com.example.appfunctions.agent",
-                    isEnabled = true,
+                    name =
+                        AppFunctionName(
+                            packageName = "com.example.appfunctions.agent",
+                            functionIdentifier = "com.example.appfunctions.agent.get_weather",
+                        ),
                     schema = null,
                     parameters = listOf(parameter),
                     response = responseMetadata,
-                    components = components,
+                    packageMetadata =
+                        AppFunctionPackageMetadata(packageName = "com.example.appfunctions.agent", components = components),
                     description = "Gets the weather for a given location.",
                     deprecation = null,
                 )
