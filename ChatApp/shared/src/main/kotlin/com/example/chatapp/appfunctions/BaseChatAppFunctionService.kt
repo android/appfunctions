@@ -199,7 +199,7 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
      * @throws AppFunctionElementNotFoundException If no contact or group matches endpointValue. If thrown, call "searchContacts" to find the correct ID.
      * @throws AppFunctionAppUnknownException If sending fails due to a repository error. If thrown, suggest the user retry later.
      */
-    @AppFunctionDeclaration(isEnabled = false, isDescribedByKDoc = true)
+    @AppFunctionDeclaration(isDescribedByKDoc = true)
     suspend fun sendMessage(
         endpointValue: String,
         messageBody: String,
@@ -237,7 +237,7 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
      * @return A [PendingIntent] that launches the call activity in the application UI.
      * @throws AppFunctionElementNotFoundException If no recipient exists for endpointValue. If thrown, call "searchContacts" to find the correct ID.
      */
-    @AppFunctionDeclaration(isEnabled = false, isDescribedByKDoc = true)
+    @AppFunctionDeclaration(isDescribedByKDoc = true)
     suspend fun makeCall(endpointValue: String): PendingIntent {
         val recipient =
             recipientsRepository.getRecipientById(endpointValue)
@@ -262,7 +262,7 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
      * @param chatId The unique identifier for the recipient or chat group.
      * @param wallpaperUri The URI of the image file to set as the chat wallpaper.
      */
-    @AppFunctionDeclaration(isEnabled = false, isDescribedByKDoc = true)
+    @AppFunctionDeclaration(isDescribedByKDoc = true)
     suspend fun updateChatWallpaper(
         chatId: String,
         wallpaperUri: Uri,
@@ -310,7 +310,7 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
      * @return List of [MessagesSearchResult] matching the query.
      * @throws AppFunctionInvalidArgumentException If the query is blank.
      */
-    @AppFunctionDeclaration(isDescribedByKDoc = true)
+    @AppFunctionDeclaration(isEnabled = false, isDescribedByKDoc = true)
     suspend fun searchMessages(
         query: String,
         endpointValue: String? = null,

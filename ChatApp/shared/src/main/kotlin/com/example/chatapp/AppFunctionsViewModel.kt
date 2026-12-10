@@ -86,6 +86,7 @@ class AppFunctionsViewModel
                 initialValue = AppFunctionsUiState(),
             )
 
+        @Suppress("RestrictedApi")
         private suspend fun loadAppFunctions(
             packageName: String,
             overrides: Map<String, Boolean> = emptyMap(),
@@ -100,11 +101,12 @@ class AppFunctionsViewModel
                     .getAppFunctionStates(functions.map { it.name })
                     .associateBy { it.functionName }
 
+            val inventoryMap = com.example.chatapp.appfunctions.`$BaseChatAppFunctionService_AppFunctionInventory`().functionIdToMetadataMap
+
             val functionInfos =
                 functions
                     .map {
-                        val shortName = it.id.substringAfterLast("#").substringAfterLast(".")
-                        val isDefaultOff = shortName in ADVANCED_FUNCTION_KEYWORDS
+                        val isDefaultOff = inventoryMap[it.id]?.isEnabledByDefault == false
                         val osEnabled = statesByName[it.name]?.isEnabled ?: !isDefaultOff
                         val effectiveEnabled = overrides[it.id] ?: osEnabled
                         AppFunctionInfo(
@@ -116,8 +118,7 @@ class AppFunctionsViewModel
 
             val (advanced, baseline) =
                 functionInfos.partition { info ->
-                    val shortName = info.id.substringAfterLast("#").substringAfterLast(".")
-                    shortName in ADVANCED_FUNCTION_KEYWORDS
+                    inventoryMap[info.id]?.isEnabledByDefault == false
                 }
 
             return AppFunctionsUiState(
@@ -153,16 +154,5 @@ class AppFunctionsViewModel
                     localOverrides.update { it - id }
                 }
             }
-        }
-
-        companion object {
-            /** Structural keywords for high-sensitivity functions anchored in "Advanced AI Agent Features". */
-            val ADVANCED_FUNCTION_KEYWORDS =
-                setOf(
-                    "sendMessage",
-                    "makeCall",
-                    "updateChatWallpaper",
-                    "deleteMessage",
-                )
         }
     }

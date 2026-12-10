@@ -62,13 +62,6 @@ class AppFunctionsViewModelTest {
         }
     }
 
-    @After
-    fun tearDown() {
-        if (::viewModel.isInitialized) {
-            runBlocking { viewModel.viewModelScope.coroutineContext.job.cancelAndJoin() }
-        }
-    }
-
     @Test
     fun uiState_isInitiallyEmptyOrPopulated() =
         runTest {
@@ -110,8 +103,10 @@ class AppFunctionsViewModelTest {
             val baselineShortNames = state.baselineFunctions.map { it.id.substringAfterLast("#").substringAfterLast(".") }
             val advancedShortNames = state.advancedFunctions.map { it.id.substringAfterLast("#").substringAfterLast(".") }
 
-            assertThat(baselineShortNames).containsAtLeast("searchContacts", "fetchSendMessageDetails")
-            assertThat(advancedShortNames).containsAtLeast("sendMessage", "makeCall")
+            assertThat(
+                baselineShortNames,
+            ).containsAtLeast("sendMessage", "makeCall", "updateChatWallpaper", "searchContacts", "fetchSendMessageDetails")
+            assertThat(advancedShortNames).containsExactly("deleteMessage", "searchMessages")
             assertThat(state.functions.size).isEqualTo(state.baselineFunctions.size + state.advancedFunctions.size)
             assertThat(baselineShortNames).containsNoneIn(advancedShortNames)
         }

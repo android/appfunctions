@@ -193,10 +193,8 @@ class AppFunctionInstrumentationTest {
         runBlocking<Unit> {
             val highSensitivityIds =
                 listOf(
-                    ChatAppFunctionService.FUNCTION_ID_SEND_MESSAGE,
-                    ChatAppFunctionService.FUNCTION_ID_MAKE_CALL,
-                    ChatAppFunctionService.FUNCTION_ID_UPDATE_CHAT_WALLPAPER,
                     ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
+                    ChatAppFunctionService.FUNCTION_ID_SEARCH_MESSAGES,
                 )
             val functions =
                 appFunctionManager.searchAppFunctions(
@@ -216,10 +214,8 @@ class AppFunctionInstrumentationTest {
         runBlocking<Unit> {
             val highSensitivityIds =
                 listOf(
-                    ChatAppFunctionService.FUNCTION_ID_SEND_MESSAGE,
-                    ChatAppFunctionService.FUNCTION_ID_MAKE_CALL,
-                    ChatAppFunctionService.FUNCTION_ID_UPDATE_CHAT_WALLPAPER,
                     ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
+                    ChatAppFunctionService.FUNCTION_ID_SEARCH_MESSAGES,
                 )
 
             try {
