@@ -16,12 +16,13 @@
 package com.example.chatapp.data
 
 import android.content.Context
+import com.example.chatapp.di.IoDispatcher
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOn
@@ -63,6 +64,7 @@ class WallpaperRepositoryImpl
     @Inject
     constructor(
         @ApplicationContext private val context: Context,
+        @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     ) : WallpaperRepository {
         private val wallpapers = MutableStateFlow<Map<String, String>>(emptyMap())
 
@@ -74,14 +76,14 @@ class WallpaperRepositoryImpl
                         ?.maxByOrNull { it.lastModified() }
                         ?.absolutePath
                 }
-            }.flowOn(Dispatchers.IO)
+            }.flowOn(ioDispatcher)
         }
 
         override suspend fun setWallpaper(
             chatId: String,
             inputStream: InputStream,
         ): Boolean =
-            withContext(Dispatchers.IO) {
+            withContext(ioDispatcher) {
                 try {
                     val dir = File(context.filesDir, "wallpapers").apply { mkdirs() }
                     val newFile = File(dir, "wallpaper_${chatId}_${System.currentTimeMillis()}.jpg")
