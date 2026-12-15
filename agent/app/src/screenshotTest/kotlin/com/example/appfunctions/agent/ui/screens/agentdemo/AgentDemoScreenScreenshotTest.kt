@@ -25,9 +25,11 @@ import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
 import com.example.appfunctions.agent.data.db.entities.MessageRole
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 import com.example.appfunctions.agent.domain.AgentStatus
+import com.example.appfunctions.agent.domain.LiveAgentStatus
 
 private val previewFlashModel = LlmModel(LlmProviderName.GEMINI, "gemini-3-flash-preview")
 private val previewProModel = LlmModel(LlmProviderName.GEMINI, "gemini-3.1-pro-preview")
+private val previewLiveModel = LlmModel(LlmProviderName.GEMINI, "gemini-3.8-live")
 
 /** Screenshot test for [AgentDemoScreen]. */
 @PreviewTest
@@ -141,6 +143,60 @@ fun AgentDemoScreenInvokingToolPreview() {
                 currentThread = thread,
             ),
         onEvent = {},
+    )
+}
+
+@Composable
+private fun ProgressiveDisclosureStatusPreview(status: AgentStatus) {
+    val thread =
+        ThreadEntity("thread-1", System.currentTimeMillis(), previewFlashModel, null)
+    val messages =
+        listOf(
+            MessageEntity(
+                "1",
+                "thread-1",
+                MessageRole.USER,
+                "Add a task to buy concert tickets and send it to Alice",
+                System.currentTimeMillis(),
+                MessageProcessingStatus.PROCESSED,
+            ),
+        )
+    AgentDemoContent(
+        uiState =
+            AgentUiState.Loaded(
+                messages = messages,
+                status = status,
+                currentThread = thread,
+            ),
+        onEvent = {},
+    )
+}
+
+@PreviewTest
+@Preview(showBackground = true)
+@Composable
+fun AgentDemoScreenCheckingCapabilitiesPreview() {
+    ProgressiveDisclosureStatusPreview(AgentStatus.CheckingCapabilities)
+}
+
+@PreviewTest
+@Preview(showBackground = true)
+@Composable
+fun AgentDemoScreenExploringAppsPreview() {
+    ProgressiveDisclosureStatusPreview(
+        AgentStatus.ExploringApps(listOf("com.example.notes", "com.example.chat")),
+    )
+}
+
+@PreviewTest
+@Preview(showBackground = true)
+@Composable
+fun AgentDemoScreenPlanningWithFunctionsPreview() {
+    ProgressiveDisclosureStatusPreview(
+        AgentStatus.PlanningWithFunctions(
+            packageNames = listOf("com.example.notes", "com.example.chat"),
+            functionNames = listOf("createTask", "searchContacts", "sendMessage"),
+        ),
     )
 }
 
@@ -296,5 +352,62 @@ fun AgentDemoScreenSidePanelPreview() {
             ),
         onEvent = {},
         initialSidePanelVisible = true,
+    )
+}
+
+@PreviewTest
+@Preview(showBackground = true)
+@Composable
+fun AgentDemoScreenLiveActivePreview() {
+    val thread =
+        ThreadEntity("thread-live", System.currentTimeMillis(), previewLiveModel, null)
+    AgentDemoContent(
+        uiState =
+            AgentUiState.Loaded(
+                messages = emptyList(),
+                status = AgentStatus.Idle,
+                liveStatus = LiveAgentStatus.Listening,
+                currentThread = thread,
+                isCurrentThreadLive = true,
+            ),
+        onEvent = {},
+    )
+}
+
+@PreviewTest
+@Preview(showBackground = true)
+@Composable
+fun AgentDemoScreenLiveTranscriptPreview() {
+    val thread =
+        ThreadEntity("thread-live", System.currentTimeMillis(), previewLiveModel, null)
+    val messages =
+        listOf(
+            MessageEntity(
+                "1",
+                "thread-live",
+                MessageRole.USER,
+                "Check my unread messages",
+                System.currentTimeMillis(),
+                MessageProcessingStatus.PROCESSED,
+            ),
+            MessageEntity(
+                "2",
+                "thread-live",
+                MessageRole.ASSISTANT,
+                "You have one unread message from Alice.",
+                System.currentTimeMillis(),
+                MessageProcessingStatus.PROCESSED,
+            ),
+        )
+    AgentDemoContent(
+        uiState =
+            AgentUiState.Loaded(
+                messages = messages,
+                status = AgentStatus.Idle,
+                liveStatus = null,
+                currentThread = thread,
+                isCurrentThreadLive = true,
+            ),
+        onEvent = {},
     )
 }

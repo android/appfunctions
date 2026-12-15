@@ -22,6 +22,12 @@ interface SettingsRepository {
     /** Flow of the Gemini API key. */
     val geminiApiKey: Flow<String?>
 
+    /** Returns the API key flow configured for [provider]. */
+    fun getApiKey(provider: LlmProviderName): Flow<String?> =
+        when (provider) {
+            LlmProviderName.GEMINI -> geminiApiKey
+        }
+
     /** Flow of the selected LLM provider. */
     val selectedProvider: Flow<LlmProviderName>
 
@@ -36,6 +42,15 @@ interface SettingsRepository {
 
     /** Sets the service tier requested for LLM API calls. */
     suspend fun setServiceTier(tier: ServiceTier)
+
+    /**
+     * Flow of whether progressive disclosure is enabled for tool selection. When enabled, the model
+     * first sees one-line app descriptions and expands app and function details on demand.
+     */
+    val progressiveToolDisclosure: Flow<Boolean>
+
+    /** Sets whether progressive disclosure is enabled for tool selection. */
+    suspend fun setProgressiveToolDisclosure(enabled: Boolean)
 
     /** Flow of the prebuilt voice selected for Gemini Live sessions. */
     val geminiLiveVoice: Flow<GeminiLiveVoice>

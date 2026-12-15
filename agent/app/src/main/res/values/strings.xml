@@ -42,6 +42,16 @@
     <string name="debugging_expand_function">Expand function</string>
     <string name="debugging_collapse_function">Collapse function</string>
     <string name="debugging_disabled">Disabled</string>
+    <string name="debugging_dynamic">Dynamic</string>
+    <string name="debugging_status_disabled">Turned off by the app, or not registered</string>
+    <plurals name="debugging_status_dynamic_registered">
+        <item quantity="one">Registered by %d activity</item>
+        <item quantity="other">Registered by %d activities</item>
+    </plurals>
+    <string name="debugging_status_dynamic_not_registered">Not registered: open the activity that provides it</string>
+    <string name="debugging_run_unavailable_disabled">Disabled functions can\'t run.</string>
+    <string name="debugging_run_unavailable_dynamic">The Debug tab can\'t run activity-scoped functions yet.</string>
+    <string name="debugging_state_unknown">Unable to determine enabled state</string>
     <string name="debugging_edit">Edit</string>
     <string name="debugging_execution_result">Execution Result</string>
     <string name="debugging_confirm">Confirm</string>
@@ -86,8 +96,13 @@
     <string name="settings_gemini_api_key">Gemini API Key</string>
     <string name="settings_service_tier">Service tier</string>
     <string name="settings_service_tier_description">Priority lowers response latency but requires Tier 2+ billing and costs more.</string>
+    <string name="settings_progressive_tool_disclosure">Progressive tool disclosure</string>
+    <string name="settings_progressive_tool_disclosure_description">Show the model one-line app descriptions first and let it expand app and function details on demand.</string>
     <string name="settings_service_tier_standard">Standard</string>
     <string name="settings_service_tier_priority">Priority</string>
+    <string name="settings_live_voice">Gemini Live voice</string>
+    <string name="settings_live_voice_description">Spoken voice used for Gemini Live sessions (models/gemini-3.8-live). Changes apply to new sessions.</string>
+    <string name="settings_live_voice_option">%1$s (%2$s)</string>
     <string name="settings_provider_title">Preferred Provider</string>
     <string name="settings_provider_gemini">Gemini</string>
     <string name="settings_open_source_licenses">Open source licenses</string>
@@ -104,6 +119,13 @@
     <string name="agent_demo_send">Send</string>
     <string name="agent_demo_thinking">Thinking...</string>
     <string name="agent_demo_connecting">Connecting...</string>
+    <string name="agent_demo_checking_capabilities">Checking my capabilities...</string>
+    <plurals name="agent_demo_exploring_apps">
+        <item quantity="one">Checking what it can do...</item>
+        <item quantity="other">Checking what they can do...</item>
+    </plurals>
+    <!-- %1$s is a comma-separated list of app function names, e.g. "createTask, sendMessage". -->
+    <string name="agent_demo_planning_with_functions">Planning with %1$s...</string>
     <string name="agent_demo_error">Error: %1$s</string>
     <string name="agent_demo_select_model_to_create_thread">Select a model to create a thread</string>
     <string name="agent_demo_select_model_placeholder">Select a model from the dropdown above to start a conversation</string>
@@ -112,6 +134,26 @@
     <string name="agent_demo_action_confirmation_needed">I can perform this action for you. Should I proceed?</string>
     <!-- Toast shown when the user taps an A2UI button whose action is an event, which the agent doesn't handle yet. %1$s is the event name from the AppFunction's payload, e.g. "call". -->
     <string name="agent_demo_a2ui_event_not_supported">A2UI events aren\'t supported yet (%1$s)</string>
+    <string name="agent_demo_live_start">Start Live Voice Session</string>
+    <string name="agent_demo_live_stop">End Live Voice Session</string>
+    <string name="agent_demo_live_active_placeholder">Live voice session active…</string>
+    <string name="agent_demo_live_thread_placeholder">Live voice transcript</string>
+    <string name="agent_demo_live_connecting">Connecting…</string>
+    <string name="agent_demo_live_listening">Listening…</string>
+    <string name="live_session_title">Live Agent</string>
+    <string name="live_session_invoking_tool">Using %1$s…</string>
+    <string name="live_session_default_tool_target">AppFunction</string>
+    <string name="live_session_retry">Retry</string>
+    <string name="live_session_audio_permission_title">Microphone Permission Required</string>
+    <string name="live_session_audio_permission_required">Microphone permission is required for Live voice sessions.</string>
+    <string name="live_session_select_assistant_title">Select Digital Assistant</string>
+    <string name="live_session_select_assistant_prompt">Select AppFunction Testing Agent as your Digital Assistant to start a Live voice session.</string>
+    <string name="live_session_assistant_not_selected">AppFunction Testing Agent was not selected as your Digital Assistant. Select it in Settings to start a Live voice session.</string>
+    <string name="live_session_open_settings">Open Settings</string>
+    <string name="live_session_cancel">Cancel</string>
+    <string name="live_session_assistant_settings_unavailable">Digital Assistant settings are not available on this device.</string>
+    <string name="live_session_launch_failed_title">Unable to Start Live Session</string>
+    <string name="live_session_launch_failed_message">Could not open the Digital Assistant overlay. Ensure this app is selected as your Digital Assistant and try again.</string>
 
     <string name="debugging_copied_value">Copied value of %1$s</string>
     <string name="debugging_copy_value">Copy value</string>

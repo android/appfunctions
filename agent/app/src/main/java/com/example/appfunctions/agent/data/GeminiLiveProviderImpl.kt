@@ -18,6 +18,7 @@ package com.example.appfunctions.agent.data
 import android.util.Log
 import androidx.annotation.VisibleForTesting
 import androidx.appfunctions.metadata.AppFunctionMetadata
+import com.example.appfunctions.agent.domain.LiveAudioConfig
 import com.example.appfunctions.agent.domain.LiveLlmEvent
 import com.example.appfunctions.agent.domain.LiveLlmProvider
 import com.example.appfunctions.agent.domain.LiveLlmSession
@@ -30,6 +31,7 @@ import com.example.appfunctions.agent.domain.toArgumentsMap
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.webSocketSession
 import io.ktor.websocket.CloseReason
+import io.ktor.websocket.DefaultWebSocketSession
 import io.ktor.websocket.Frame
 import io.ktor.websocket.WebSocketSession
 import io.ktor.websocket.close
@@ -44,6 +46,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -72,6 +75,8 @@ class GeminiLiveProviderImpl
         private val toolConverter: GeminiLiveToolConverter,
         private val webSocketConnector: suspend (wsUrl: String) -> WebSocketSession,
     ) : LiveLlmProvider {
+        override val liveModel: LlmModel = LlmModel(LlmProviderName.GEMINI, LIVE_MODEL_ID)
+
         @Inject
         constructor(
             httpClient: HttpClient,
@@ -130,6 +135,12 @@ class GeminiLiveProviderImpl
             tools: List<AppFunctionMetadata>,
         ): LiveLlmSession =
             object : LiveLlmSession {
+                override val audioConfig: LiveAudioConfig =
+                    LiveAudioConfig(
+                        inputSampleRateHz = DEFAULT_INPUT_SAMPLE_RATE_HZ,
+                        outputSampleRateHz = DEFAULT_OUTPUT_SAMPLE_RATE_HZ,
+                    )
+
                 override val events: Flow<LiveLlmEvent> =
                     flow {
                         while (currentCoroutineContext().isActive && webSocketSession.isActive) {
@@ -142,6 +153,7 @@ class GeminiLiveProviderImpl
                                             LiveLlmEvent.Error(
                                                 message = frameResult.message,
                                                 cause = frameResult.cause,
+                                                isFatal = true,
                                             ),
                                         )
                                         break
@@ -156,6 +168,7 @@ class GeminiLiveProviderImpl
                                         LiveLlmEvent.Error(
                                             message = "Failed to parse Gemini Live server frame",
                                             cause = e,
+                                            isFatal = false,
                                         ),
                                     )
                                     continue
@@ -204,12 +217,18 @@ class GeminiLiveProviderImpl
         }
 
         private suspend fun WebSocketSession.receiveNextFrame(): FrameReadResult {
-            while (isActive) {
+            while (currentCoroutineContext().isActive) {
                 val frame =
                     try {
                         incoming.receive()
                     } catch (_: ClosedReceiveChannelException) {
-                        return FrameReadResult.NormalClose
+                        val reason =
+                            (this as? DefaultWebSocketSession)?.let { session ->
+                                withTimeoutOrNull(CLOSE_REASON_TIMEOUT_MS) {
+                                    session.closeReason.await()
+                                }
+                            }
+                        return reason.toCloseResult()
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -222,115 +241,117 @@ class GeminiLiveProviderImpl
                 when (frame) {
                     is Frame.Text -> return FrameReadResult.JsonText(frame.readText())
                     is Frame.Binary -> return FrameReadResult.JsonText(frame.readBytes().decodeToString())
-                    is Frame.Close -> {
-                        val reason = frame.readReason()
-                        return if (reason != null && reason.code != CloseReason.Codes.NORMAL.code) {
-                            Log.w(
-                                TAG,
-                                "Gemini Live WebSocket closed by server: code=${reason.code}, message=${reason.message}",
-                            )
-                            FrameReadResult.ErrorClose(
-                                message =
-                                    "WebSocket closed by server (code=${reason.code}): ${reason.message}",
-                            )
-                        } else {
-                            FrameReadResult.NormalClose
-                        }
-                    }
+                    is Frame.Close -> return frame.readReason().toCloseResult()
                     else -> continue
                 }
             }
             return FrameReadResult.NormalClose
         }
 
+        private fun CloseReason?.toCloseResult(): FrameReadResult =
+            if (this != null && code != CloseReason.Codes.NORMAL.code) {
+                Log.w(
+                    TAG,
+                    "Gemini Live WebSocket closed by server: code=$code, message=$message",
+                )
+                FrameReadResult.ErrorClose(
+                    message = "WebSocket closed by server (code=$code): $message",
+                )
+            } else {
+                FrameReadResult.NormalClose
+            }
+
         private fun parseServerMessage(
             serverJson: JsonObject,
             tools: List<AppFunctionMetadata>,
         ): List<LiveLlmEvent> {
-            return when {
-                KEY_SERVER_CONTENT in serverJson -> {
-                    val serverContent = serverJson[KEY_SERVER_CONTENT]?.jsonObject
-                    if (serverContent != null) {
-                        parseServerContent(serverContent)
-                    } else {
-                        listOf(
-                            LiveLlmEvent.Error(
+            val events = mutableListOf<LiveLlmEvent>()
+            if (KEY_SERVER_CONTENT in serverJson) {
+                val serverContent = serverJson[KEY_SERVER_CONTENT]?.jsonObject
+                if (serverContent != null) {
+                    events.addAll(parseServerContent(serverContent))
+                } else {
+                    events.add(
+                        LiveLlmEvent.Error(
+                            message =
                                 "Invalid '$KEY_SERVER_CONTENT' payload in server message: $serverJson",
-                            ),
-                        )
-                    }
+                            isFatal = false,
+                        ),
+                    )
                 }
-                KEY_TOOL_CALL in serverJson -> {
-                    val toolCallObj = serverJson[KEY_TOOL_CALL]?.jsonObject
-                    if (toolCallObj != null) {
-                        parseToolCall(toolCallObj, tools)
-                    } else {
-                        listOf(
-                            LiveLlmEvent.Error(
-                                "Invalid '$KEY_TOOL_CALL' payload in server message: $serverJson",
-                            ),
-                        )
-                    }
-                }
-                else -> emptyList()
             }
+            if (KEY_TOOL_CALL in serverJson) {
+                val toolCallObj = serverJson[KEY_TOOL_CALL]?.jsonObject
+                if (toolCallObj != null) {
+                    events.addAll(parseToolCall(toolCallObj, tools))
+                } else {
+                    events.add(
+                        LiveLlmEvent.Error(
+                            message =
+                                "Invalid '$KEY_TOOL_CALL' payload in server message: $serverJson",
+                            isFatal = false,
+                        ),
+                    )
+                }
+            }
+            return events
         }
 
         private fun parseServerContent(serverContent: JsonObject): List<LiveLlmEvent> {
-            return when {
-                serverContent[KEY_INTERRUPTED]?.jsonPrimitive?.booleanOrNull == true -> {
-                    listOf(LiveLlmEvent.Interrupted)
+            val events = mutableListOf<LiveLlmEvent>()
+            if (KEY_INPUT_TRANSCRIPTION in serverContent) {
+                val text =
+                    serverContent[KEY_INPUT_TRANSCRIPTION]
+                        ?.jsonObject
+                        ?.get(KEY_TEXT)
+                        ?.jsonPrimitive
+                        ?.contentOrNull
+                if (!text.isNullOrEmpty()) {
+                    events.add(LiveLlmEvent.InputTranscription(text))
                 }
-                serverContent[KEY_TURN_COMPLETE]?.jsonPrimitive?.booleanOrNull == true -> {
-                    listOf(LiveLlmEvent.TurnComplete)
-                }
-                KEY_INPUT_TRANSCRIPTION in serverContent -> {
-                    val text =
-                        serverContent[KEY_INPUT_TRANSCRIPTION]
-                            ?.jsonObject
-                            ?.get(KEY_TEXT)
-                            ?.jsonPrimitive
-                            ?.contentOrNull
-                    if (!text.isNullOrEmpty()) {
-                        listOf(LiveLlmEvent.InputTranscription(text))
-                    } else {
-                        emptyList()
-                    }
-                }
-                KEY_OUTPUT_TRANSCRIPTION in serverContent -> {
-                    val text =
-                        serverContent[KEY_OUTPUT_TRANSCRIPTION]
-                            ?.jsonObject
-                            ?.get(KEY_TEXT)
-                            ?.jsonPrimitive
-                            ?.contentOrNull
-                    if (!text.isNullOrEmpty()) {
-                        listOf(LiveLlmEvent.OutputTranscription(text))
-                    } else {
-                        emptyList()
-                    }
-                }
-                KEY_MODEL_TURN in serverContent -> {
-                    val modelTurn = serverContent[KEY_MODEL_TURN]?.jsonObject
-                    if (modelTurn != null) {
-                        parseModelTurn(modelTurn)
-                    } else {
-                        listOf(
-                            LiveLlmEvent.Error(
-                                "Invalid '$KEY_MODEL_TURN' payload in serverContent: $serverContent",
-                            ),
-                        )
-                    }
-                }
-                else -> emptyList()
             }
+            if (KEY_OUTPUT_TRANSCRIPTION in serverContent) {
+                val text =
+                    serverContent[KEY_OUTPUT_TRANSCRIPTION]
+                        ?.jsonObject
+                        ?.get(KEY_TEXT)
+                        ?.jsonPrimitive
+                        ?.contentOrNull
+                if (!text.isNullOrEmpty()) {
+                    events.add(LiveLlmEvent.OutputTranscription(text))
+                }
+            }
+            if (KEY_MODEL_TURN in serverContent) {
+                val modelTurn = serverContent[KEY_MODEL_TURN]?.jsonObject
+                if (modelTurn != null) {
+                    events.addAll(parseModelTurn(modelTurn))
+                } else {
+                    events.add(
+                        LiveLlmEvent.Error(
+                            message =
+                                "Invalid '$KEY_MODEL_TURN' payload in serverContent: $serverContent",
+                            isFatal = false,
+                        ),
+                    )
+                }
+            }
+            if (serverContent[KEY_INTERRUPTED]?.jsonPrimitive?.booleanOrNull == true) {
+                events.add(LiveLlmEvent.Interrupted)
+            }
+            if (serverContent[KEY_TURN_COMPLETE]?.jsonPrimitive?.booleanOrNull == true) {
+                events.add(LiveLlmEvent.TurnComplete)
+            }
+            return events
         }
 
         private fun parseModelTurn(modelTurn: JsonObject): List<LiveLlmEvent> {
             val parts =
                 modelTurn[KEY_PARTS]?.jsonArray
                     ?: return listOf(
-                        LiveLlmEvent.Error("modelTurn is missing '$KEY_PARTS' array: $modelTurn"),
+                        LiveLlmEvent.Error(
+                            message = "modelTurn is missing '$KEY_PARTS' array: $modelTurn",
+                            isFatal = false,
+                        ),
                     )
             val events = mutableListOf<LiveLlmEvent>()
             for (part in parts) {
@@ -340,7 +361,8 @@ class GeminiLiveProviderImpl
                 if (mimeType == null || !mimeType.startsWith(MIME_TYPE_AUDIO_PCM_PREFIX)) {
                     events.add(
                         LiveLlmEvent.Error(
-                            "Unsupported inlineData mimeType in modelTurn: $mimeType",
+                            message = "Unsupported inlineData mimeType in modelTurn: $mimeType",
+                            isFatal = false,
                         ),
                     )
                     continue
@@ -348,7 +370,10 @@ class GeminiLiveProviderImpl
                 val base64Data = inlineData[KEY_DATA]?.jsonPrimitive?.contentOrNull
                 if (base64Data.isNullOrEmpty()) {
                     events.add(
-                        LiveLlmEvent.Error("inlineData is missing audio '$KEY_DATA' in modelTurn"),
+                        LiveLlmEvent.Error(
+                            message = "inlineData is missing audio '$KEY_DATA' in modelTurn",
+                            isFatal = false,
+                        ),
                     )
                     continue
                 }
@@ -367,6 +392,7 @@ class GeminiLiveProviderImpl
                         LiveLlmEvent.Error(
                             message = "Failed to decode base64 PCM audio chunk",
                             cause = e,
+                            isFatal = false,
                         ),
                     )
                 }
@@ -392,12 +418,17 @@ class GeminiLiveProviderImpl
                 toolCallObj[KEY_FUNCTION_CALLS]?.jsonArray
                     ?: return listOf(
                         LiveLlmEvent.Error(
-                            "toolCall is missing '$KEY_FUNCTION_CALLS' array: $toolCallObj",
+                            message =
+                                "toolCall is missing '$KEY_FUNCTION_CALLS' array: $toolCallObj",
+                            isFatal = false,
                         ),
                     )
             if (functionCalls.isEmpty()) {
                 return listOf(
-                    LiveLlmEvent.Error("toolCall '$KEY_FUNCTION_CALLS' array is empty"),
+                    LiveLlmEvent.Error(
+                        message = "toolCall '$KEY_FUNCTION_CALLS' array is empty",
+                        isFatal = false,
+                    ),
                 )
             }
 
@@ -409,21 +440,30 @@ class GeminiLiveProviderImpl
                 val callId = callObj[KEY_ID]?.jsonPrimitive?.contentOrNull
                 if (callId.isNullOrBlank()) {
                     events.add(
-                        LiveLlmEvent.Error("Function call missing '$KEY_ID' in response: $callObj"),
+                        LiveLlmEvent.Error(
+                            message = "Function call missing '$KEY_ID' in response: $callObj",
+                            isFatal = false,
+                        ),
                     )
                     continue
                 }
                 val name = callObj[KEY_NAME]?.jsonPrimitive?.contentOrNull
                 if (name.isNullOrBlank()) {
                     events.add(
-                        LiveLlmEvent.Error("Called function without a '$KEY_NAME': $callObj"),
+                        LiveLlmEvent.Error(
+                            message = "Called function without a '$KEY_NAME': $callObj",
+                            isFatal = false,
+                        ),
                     )
                     continue
                 }
                 val matchingTool = toolConverter.findToolByName(name, tools)
                 if (matchingTool == null) {
                     events.add(
-                        LiveLlmEvent.Error("Called unknown function: $name"),
+                        LiveLlmEvent.Error(
+                            message = "Called unknown function: $name",
+                            isFatal = false,
+                        ),
                     )
                     continue
                 }
@@ -615,12 +655,14 @@ class GeminiLiveProviderImpl
 
         companion object {
             private const val TAG = "GeminiLiveProvider"
-            const val LIVE_MODEL_NAME = "models/gemini-3.8-live"
+            const val LIVE_MODEL_ID = "gemini-3.8-live"
+            const val LIVE_MODEL_NAME = "models/$LIVE_MODEL_ID"
             const val DEFAULT_INPUT_SAMPLE_RATE_HZ = 16_000
             const val DEFAULT_OUTPUT_SAMPLE_RATE_HZ = 24_000
             private const val GEMINI_LIVE_WS_URL =
                 "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
             private const val CLOSE_REASON_CLIENT_ENDED = "Session ended by client"
+            private const val CLOSE_REASON_TIMEOUT_MS = 200L
 
             private const val KEY_SETUP = "setup"
             private const val KEY_SETUP_COMPLETE = "setupComplete"

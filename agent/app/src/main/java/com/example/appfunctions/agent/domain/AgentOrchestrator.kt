@@ -18,8 +18,10 @@ package com.example.appfunctions.agent.domain
 import android.app.PendingIntent
 import android.util.Log
 import androidx.appfunctions.metadata.AppFunctionMetadata
+import com.example.appfunctions.agent.data.AgentInternalTools
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.SettingsRepository
+import com.example.appfunctions.agent.data.ToolDiscoveryTools
 import com.example.appfunctions.agent.data.db.entities.MessageAttachment
 import com.example.appfunctions.agent.data.db.entities.MessageAttachment.Companion.A2UI_MIME_TYPE
 import com.example.appfunctions.agent.data.db.entities.MessageEntity
@@ -32,7 +34,9 @@ import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionResul
 import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionUseCase
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsParams
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsUseCase
+import com.example.appfunctions.agent.domain.appfunction.LoadResultImagesUseCase
 import com.example.appfunctions.agent.domain.appfunction.ResolveRemoteFileToLocalUriUseCase
+import com.example.appfunctions.agent.domain.appfunction.SkippedResultImage
 import com.example.appfunctions.agent.domain.chat.ManageThreadsUseCase
 import com.example.appfunctions.agent.domain.chat.ObservePendingMessagesUseCase
 import com.example.appfunctions.agent.domain.chat.SendMessageUseCase
@@ -51,11 +55,12 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -76,6 +81,7 @@ class AgentOrchestrator
         private val resolveRemoteFileToLocalUriUseCase: ResolveRemoteFileToLocalUriUseCase,
         private val convertInputToAppFunctionDataUseCase: ConvertInputToAppFunctionDataUseCase,
         private val executeAppFunctionUseCase: ExecuteAppFunctionUseCase,
+        private val loadResultImagesUseCase: LoadResultImagesUseCase,
         private val savePendingIntentUseCase: SavePendingIntentUseCase,
     ) {
         private val _status = MutableStateFlow<AgentStatus>(AgentStatus.Idle)
@@ -129,21 +135,54 @@ class AgentOrchestrator
                         null
                     }
 
-                val tools =
+                val llmProvider = llmProviderFactory.getProvider(provider)
+                // Messages targeting a single app skip progressive disclosure to avoid extra
+                // round trips; the target app's functions are sent in full.
+                val toolDisclosure =
+                    when {
+                        targetPackage != null || !settingsRepository.progressiveToolDisclosure.first() ->
+                            ToolDisclosure.NONE
+                        llmProvider.supportsToolSearch(thread.llmModel.modelName) -> ToolDisclosure.TOOL_SEARCH
+                        else -> ToolDisclosure.DISCOVERY_TOOLS
+                    }
+
+                val availableTools =
                     getAppFunctionsUseCase(
                         GetAppFunctionsParams(
                             targetPackageNames = targetPackageNames,
                             isEnabled = true,
                             isConnected = true,
                             includeInternalTools = true,
+                            progressiveToolDisclosure = toolDisclosure == ToolDisclosure.DISCOVERY_TOOLS,
+                            toolSearch = toolDisclosure == ToolDisclosure.TOOL_SEARCH,
                         ),
                     ).first().values.flatten()
+                // With tool search, the agent's own tools stay declared in full, as with the discovery
+                // tools: the system instruction names some of them. The model loads app functions with
+                // the tool search tool.
+                val toolSearchTool =
+                    availableTools.find {
+                        it.packageName == AgentInternalTools.INTERNAL_TOOL_PACKAGE && it.id == AgentInternalTools.EXPAND_APP
+                    }
+                val (tools, toolSearch) =
+                    if (toolSearchTool != null) {
+                        val (agentTools, appFunctions) =
+                            (availableTools - toolSearchTool).partition {
+                                it.packageName == AgentInternalTools.INTERNAL_TOOL_PACKAGE
+                            }
+                        agentTools to ToolSearch(tool = toolSearchTool, loadableTools = appFunctions)
+                    } else {
+                        availableTools to null
+                    }
 
                 runInteractionLoop(
                     message = message,
                     thread = thread,
+                    llmProvider = llmProvider,
                     apiKey = apiKey,
                     tools = tools,
+                    toolSearch = toolSearch,
+                    toolDisclosure = toolDisclosure,
                     initialInput = message.textContent,
                 )
 
@@ -165,13 +204,14 @@ class AgentOrchestrator
         private suspend fun runInteractionLoop(
             message: MessageEntity,
             thread: ThreadEntity,
+            llmProvider: LlmProvider,
             apiKey: String,
             tools: List<AppFunctionMetadata>,
+            toolSearch: ToolSearch?,
+            toolDisclosure: ToolDisclosure,
             initialInput: String,
         ) {
-            val provider = thread.llmModel.providerName
             val modelName = thread.llmModel.modelName
-            val llmProvider = llmProviderFactory.getProvider(provider)
             val serviceTier = settingsRepository.serviceTier.first()
 
             var previousInteractionId = thread.latestInteractionId
@@ -179,6 +219,13 @@ class AgentOrchestrator
             var continueLoop = true
             val currentInput = initialInput
             val capturedAttachments = mutableListOf<MessageAttachment>()
+            // Tools declared to the model. Functions loaded through tool discovery are appended for
+            // the rest of this agent turn only; nothing is kept across messages.
+            val activeTools = tools.toMutableList()
+
+            if (toolSearch != null || activeTools.any { it.isToolDiscoveryTool() }) {
+                _status.value = AgentStatus.CheckingCapabilities
+            }
 
             while (continueLoop) {
                 val llmInput = prepareLlmInput(currentToolOutputs, currentInput)
@@ -188,15 +235,23 @@ class AgentOrchestrator
                     llmProvider.generateResponse(
                         previousInteractionId = previousInteractionId,
                         input = llmInput,
-                        tools = tools,
+                        tools = activeTools.toList(),
                         apiKey = apiKey,
                         modelName = modelName,
                         serviceTier = serviceTier,
+                        toolSearch = toolSearch,
                     )
 
                 when (
                     val handleResult =
-                        handleLlmResponse(response, message, tools, capturedAttachments)
+                        handleLlmResponse(
+                            response,
+                            message,
+                            activeTools,
+                            toolSearch,
+                            toolDisclosure,
+                            capturedAttachments,
+                        )
                 ) {
                     is HandleResult.Continue -> {
                         currentToolOutputs = handleResult.toolOutputs
@@ -248,7 +303,9 @@ class AgentOrchestrator
         private suspend fun handleLlmResponse(
             response: LlmResponse,
             message: MessageEntity,
-            tools: List<AppFunctionMetadata>,
+            activeTools: MutableList<AppFunctionMetadata>,
+            toolSearch: ToolSearch?,
+            toolDisclosure: ToolDisclosure,
             capturedAttachments: MutableList<MessageAttachment>,
         ): HandleResult {
             return when (response) {
@@ -262,7 +319,10 @@ class AgentOrchestrator
                         UpdateMessageParams(status = MessageProcessingStatus.PROCESSED),
                     )
 
-                    val toolCalls = response.parts.filterIsInstance<LlmResponsePart.ToolCall>()
+                    val toolCalls =
+                        response.parts.filter {
+                            it is LlmResponsePart.ToolCall || it is LlmResponsePart.UnknownToolCall
+                        }
                     val textParts = response.parts.filterIsInstance<LlmResponsePart.Text>()
 
                     val textContent = textParts.joinToString("\n") { it.text }
@@ -270,7 +330,14 @@ class AgentOrchestrator
                     if (toolCalls.isNotEmpty()) {
                         when (
                             val toolResult =
-                                executeToolCalls(toolCalls, tools, message, capturedAttachments)
+                                executeToolCalls(
+                                    toolCalls,
+                                    activeTools,
+                                    toolSearch,
+                                    toolDisclosure,
+                                    message,
+                                    capturedAttachments,
+                                )
                         ) {
                             is ExecuteToolCallsResult.Success -> {
                                 if (textContent.isNotEmpty()) {
@@ -334,29 +401,71 @@ class AgentOrchestrator
         }
 
         private suspend fun executeToolCalls(
-            toolCalls: List<LlmResponsePart.ToolCall>,
-            tools: List<AppFunctionMetadata>,
+            toolCalls: List<LlmResponsePart>,
+            activeTools: MutableList<AppFunctionMetadata>,
+            toolSearch: ToolSearch?,
+            toolDisclosure: ToolDisclosure,
             message: MessageEntity,
             capturedAttachments: MutableList<MessageAttachment>,
         ): ExecuteToolCallsResult {
             val results = mutableListOf<ToolOutput>()
-            for (toolCall in toolCalls) {
-                _status.value = AgentStatus.InvokingTool(toolCall.functionId, toolCall.packageName)
+            val attachments = mutableListOf<MessageAttachment>()
+            val exploredApps = mutableListOf<String>()
+            val discoveredTools = mutableListOf<AppFunctionMetadata>()
+            // The tool search tool and every function it can load, including those it loaded in
+            // earlier messages of the thread.
+            val toolSearchTools = toolSearch?.let { listOf(it.tool) + it.loadableTools }.orEmpty()
+            var invokedAppFunction = false
+            for (part in toolCalls) {
+                val toolCall =
+                    when (part) {
+                        is LlmResponsePart.ToolCall -> part
+                        is LlmResponsePart.UnknownToolCall -> {
+                            results.add(
+                                ToolOutput(
+                                    functionId = part.name,
+                                    callId = part.callId,
+                                    result = unavailableFunctionResult(part.name, toolSearch, toolDisclosure),
+                                ),
+                            )
+                            continue
+                        }
+                        else -> continue
+                    }
 
                 val matchingTool =
-                    tools.find {
+                    (activeTools.asSequence() + toolSearchTools.asSequence()).find {
                         it.packageName == toolCall.packageName && it.id == toolCall.functionId
                     }
                 if (matchingTool == null) {
-                    completeMessageWithError(
-                        message.messageId,
-                        message.threadId,
-                        "Tool not found: ${toolCall.functionId}",
+                    results.add(
+                        ToolOutput(
+                            functionId = toolCall.functionId,
+                            callId = toolCall.callId,
+                            result =
+                                unavailableFunctionResult(
+                                    toolCall.functionId,
+                                    toolSearch,
+                                    toolDisclosure,
+                                ),
+                        ),
                     )
-                    return ExecuteToolCallsResult.Error
+                    continue
                 }
 
-                val inputs = nonNullArguments(toolCall.arguments)
+                if (matchingTool.isToolDiscoveryTool()) {
+                    if (matchingTool.id == AgentInternalTools.EXPAND_TOOL_DESCRIPTION ||
+                        matchingTool.id == AgentInternalTools.EXPAND_APP
+                    ) {
+                        (toolCall.arguments[ToolDiscoveryTools.PARAM_PACKAGE_NAME] as? String)
+                            ?.let(exploredApps::add)
+                    }
+                } else {
+                    invokedAppFunction = true
+                    _status.value = AgentStatus.InvokingTool(toolCall.functionId, toolCall.packageName)
+                }
+
+                val inputs = toolCall.arguments.filterNotNullValues()
                 val convertedLocalFileInput =
                     resolveRemoteFileToLocalUriUseCase(
                         parameters = matchingTool.parameters,
@@ -396,18 +505,46 @@ class AgentOrchestrator
                         )
                 ) {
                     is ExecuteAppFunctionResult.Data -> {
+                        val resultImages = loadResultImagesUseCase(matchingTool, executionResult)
                         results.add(
                             ToolOutput(
                                 functionId = toolCall.functionId,
                                 callId = toolCall.callId,
-                                result = executionResult.formattedJson,
+                                result = executionResult.formattedJson + resultImages.skipped.toNotes(),
+                                images = resultImages.images,
                             ),
                         )
-                        val attachment = extractMessageAttachment(executionResult.formattedJson)
-                        if (attachment != null) {
-                            capturedAttachments.add(attachment)
+                        executionResult.toAttachment()?.let(attachments::add)
+                        attachments += extractA2uiAttachments(executionResult.formattedJson)
+                    }
+
+                    is ExecuteAppFunctionResult.ToolsDiscovered -> {
+                        if (toolSearch != null && matchingTool.name == toolSearch.tool.name) {
+                            // The provider's tool search keeps the loaded functions callable for the
+                            // rest of the conversation, so the declared tools don't change.
+                            results.add(
+                                ToolOutput(
+                                    functionId = toolCall.functionId,
+                                    callId = toolCall.callId,
+                                    result = executionResult.formattedJson,
+                                    loadedTools = executionResult.tools,
+                                ),
+                            )
+                        } else {
+                            results.add(
+                                ToolOutput(
+                                    functionId = toolCall.functionId,
+                                    callId = toolCall.callId,
+                                    result = executionResult.formattedJson,
+                                ),
+                            )
+                            discoveredTools.addAll(executionResult.tools)
+                            val newTools =
+                                executionResult.tools.filter { tool ->
+                                    activeTools.none { it.name == tool.name }
+                                }
+                            activeTools.addAll(newTools)
                         }
-                        capturedAttachments += extractA2uiAttachments(executionResult.formattedJson)
                     }
 
                     is ExecuteAppFunctionResult.PendingIntentAction -> {
@@ -450,7 +587,71 @@ class AgentOrchestrator
                     }
                 }
             }
+            if (!invokedAppFunction) {
+                toolDiscoveryStatus(exploredApps, discoveredTools)?.let { _status.value = it }
+            }
+            // The reply shows only the images of the latest turn that produced any, not the
+            // intermediate ones of an iterative flow (e.g. generate → inspect → generate again).
+            if (attachments.isNotEmpty()) {
+                capturedAttachments.clear()
+                capturedAttachments += attachments
+            }
             return ExecuteToolCallsResult.Success(results)
+        }
+
+        /**
+         * Summarizes the tool discovery calls of one model turn into a status. Loading functions
+         * (L2) takes precedence over exploring apps (L1) when both happen in the same turn.
+         */
+        private fun toolDiscoveryStatus(
+            exploredApps: List<String>,
+            discoveredTools: List<AppFunctionMetadata>,
+        ): AgentStatus? {
+            if (discoveredTools.isNotEmpty()) {
+                return AgentStatus.PlanningWithFunctions(
+                    packageNames = discoveredTools.map { it.packageName }.distinct(),
+                    functionNames = discoveredTools.map { it.id.toShortFunctionName() }.distinct(),
+                )
+            }
+            return exploredApps.distinct().takeIf { it.isNotEmpty() }?.let {
+                AgentStatus.ExploringApps(it)
+            }
+        }
+
+        /** A recoverable result for a call to a function that is not declared in this turn. */
+        private fun unavailableFunctionResult(
+            name: String,
+            toolSearch: ToolSearch?,
+            toolDisclosure: ToolDisclosure,
+        ): String {
+            val hint =
+                when {
+                    toolSearch != null ->
+                        " Call ${AgentInternalTools.EXPAND_APP}(package_name) to load the functions of its app " +
+                            "before calling it."
+                    toolDisclosure == ToolDisclosure.DISCOVERY_TOOLS ->
+                        " Call ${AgentInternalTools.EXPAND_TOOL_DESCRIPTION} and then " +
+                            "${AgentInternalTools.EXPAND_FUNCTION_DECLARATIONS}(package_name, " +
+                            "function_ids) to load it before calling it."
+                    else -> " Only call the functions declared in this request."
+                }
+            return buildJsonObject {
+                put("error", "Function '$name' is not loaded.$hint")
+            }.toString()
+        }
+
+        private fun AppFunctionMetadata.isToolDiscoveryTool(): Boolean = AgentInternalTools.isToolDiscoveryTool(this)
+
+        /** How a message discloses the app functions to the model. */
+        private enum class ToolDisclosure {
+            /** Every function is declared in full. */
+            NONE,
+
+            /** The provider's tool search lets the model load an app's functions with expand_app. */
+            TOOL_SEARCH,
+
+            /** The discovery tools let the model load app functions for the rest of the message. */
+            DISCOVERY_TOOLS,
         }
 
         private suspend fun completeMessageWithError(
@@ -470,31 +671,11 @@ class AgentOrchestrator
             )
         }
 
-        private fun nonNullArguments(arguments: Map<String, Any?>): Map<String, Any> =
-            buildMap {
-                for ((key, value) in arguments) {
-                    if (value != null) {
-                        put(key, value)
-                    }
-                }
+        /** Tells the model which returned images it doesn't get, so it doesn't assume it sees them. */
+        private fun List<SkippedResultImage>.toNotes(): String =
+            joinToString(separator = "") { skipped ->
+                "\nImage ${skipped.uri ?: "in the result"} was not attached because ${skipped.reason}."
             }
-
-        private fun extractMessageAttachment(jsonString: String): MessageAttachment? {
-            return try {
-                val json = Json.parseToJsonElement(jsonString) as? JsonObject ?: return null
-                val uri = json["imageUri"]?.jsonPrimitive?.contentOrNull
-                if (!uri.isNullOrBlank()) {
-                    val mimeType =
-                        json["mimeType"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                            ?: "image/png"
-                    MessageAttachment(uri = uri, mimeType = mimeType)
-                } else {
-                    null
-                }
-            } catch (e: Exception) {
-                null
-            }
-        }
 
         /** Extracts the A2UI payloads of an `AppFunctionResourceContainer` result's `resources`. */
         private fun extractA2uiAttachments(jsonString: String): List<MessageAttachment> =

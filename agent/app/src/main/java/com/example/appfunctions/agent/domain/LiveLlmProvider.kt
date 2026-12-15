@@ -16,12 +16,16 @@
 package com.example.appfunctions.agent.domain
 
 import androidx.appfunctions.metadata.AppFunctionMetadata
+import com.example.appfunctions.agent.data.LlmModel
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
 /** Interface for LLM providers supporting bidirectional realtime audio and tool sessions. */
 interface LiveLlmProvider {
+    /** The [LlmModel] identifier recorded on chat threads created for this live provider. */
+    val liveModel: LlmModel
+
     /**
      * Connects to the live LLM backend, completes session initialization with [tools] and optional
      * provider-specific [voiceName], and returns the active [LiveLlmSession]. The caller is
@@ -57,6 +61,9 @@ suspend inline fun LiveLlmProvider.withSession(
 
 /** Represents an active bidirectional voice and tool session with an LLM provider. */
 interface LiveLlmSession {
+    /** Audio capture and playback sample rate configuration required by this session's provider. */
+    val audioConfig: LiveAudioConfig
+
     /** Sequential stream of server-originated events for this live session. */
     val events: Flow<LiveLlmEvent>
 
@@ -113,9 +120,18 @@ sealed class LiveLlmEvent {
     /** Requests execution of one or more [calls] before continuing the live conversation. */
     data class ToolCallRequest(val calls: List<LlmResponsePart.ToolCall>) : LiveLlmEvent()
 
-    /** Indicates an error occurred during the live session. */
+    /**
+     * Indicates an error occurred during the live session.
+     *
+     * @property message Human-readable error description.
+     * @property cause Optional underlying exception.
+     * @property isFatal `true` when the error is terminal and the session cannot continue (e.g.,
+     *   transport failure or abnormal server close); `false` when the error is recoverable (e.g., a
+     *   single malformed frame was skipped while the underlying connection remains open).
+     */
     data class Error(
         val message: String,
         val cause: Throwable? = null,
+        val isFatal: Boolean = true,
     ) : LiveLlmEvent()
 }
