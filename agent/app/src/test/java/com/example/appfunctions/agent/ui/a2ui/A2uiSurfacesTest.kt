@@ -18,19 +18,38 @@ package com.example.appfunctions.agent.ui.a2ui
 import android.app.Application
 import android.content.ComponentName
 import android.content.Intent
+import android.os.Looper
+import androidx.a2ui.model.protocol.A2uiClientEventMessage
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isOn
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
+import com.example.appfunctions.agent.data.db.entities.MessageAttachment
+import com.example.appfunctions.agent.data.db.entities.MessageEntity
+import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
+import com.example.appfunctions.agent.data.db.entities.MessageRole
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.ExternalResource
@@ -39,13 +58,13 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowLog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class A2uiSurfacesTest {
     private val application = ApplicationProvider.getApplicationContext<Application>()
     private val composeRule = createComposeRule()
+    private val stateHolder = A2uiSurfacesStateHolder(chatA2uiCatalog(application))
 
     // Unit tests don't use the merged manifest, so register the activity that hosts the content.
     @get:Rule
@@ -57,16 +76,30 @@ class A2uiSurfacesTest {
                         shadowOf(application.packageManager)
                             .addActivityIfNotPresent(ComponentName(application, ComponentActivity::class.java))
                     }
+
+                    override fun after() {
+                        stateHolder.close()
+                    }
                 },
             ).around(composeRule)
 
-    private fun render(payload: String) {
-        composeRule.setContent { A2uiSurfaces(payload = payload, modifier = Modifier) }
+    /** Shows the surfaces of [payload] like the chat does for an A2UI attachment of a message. */
+    private fun render(
+        payload: String,
+        content: @Composable (@Composable () -> Unit) -> Unit = { it() },
+    ) {
+        stateHolder.setMessages(listOf(message(payload)))
+        composeRule.setContent {
+            val surfaces by stateHolder.surfaces.collectAsState()
+            content { A2uiSurfaces(surfaces = surfaces[MESSAGE_ID].orEmpty()) }
+        }
     }
 
-    private fun waitForText(text: String) =
+    private fun waitForText(text: String) = waitForNode(hasText(text))
+
+    private fun waitForNode(matcher: SemanticsMatcher) =
         composeRule.waitUntil(TIMEOUT_MILLIS) {
-            composeRule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
         }
 
     @Test
@@ -99,31 +132,70 @@ class A2uiSurfacesTest {
     @Test
     fun verticalList_insideLazyColumn_isShown() {
         // The chat shows A2UI surfaces inside a LazyColumn.
-        composeRule.setContent { LazyColumn { item { A2uiSurfaces(payload = VERTICAL_LIST, modifier = Modifier) } } }
+        render(VERTICAL_LIST) { surfaces -> LazyColumn { item { surfaces() } } }
 
         waitForText("Item A")
         composeRule.onNodeWithText("Item B").assertIsDisplayed()
     }
 
     @Test
-    fun unsupportedCatalog_rendersNothingAndLogsTheError() {
-        render(CONTACT_LIST.replace(BASIC_CATALOG, "https://example.com/unknown_catalog.json"))
+    fun eventButton_sendsTheEventToTheStateHolder() {
+        val events = mutableListOf<A2uiClientEventMessage>()
+        val collection = CoroutineScope(Dispatchers.Unconfined).launch { stateHolder.events.collect(events::add) }
+        try {
+            render(EVENT_BUTTON)
+            waitForText("Call Alice")
 
-        composeRule.waitUntil(TIMEOUT_MILLIS) { loggedErrors().any { "not found" in it } }
-        assertTrue(composeRule.onAllNodesWithText("Alice Smith").fetchSemanticsNodes().isEmpty())
+            composeRule.onNodeWithText("Call Alice").performClick()
+
+            // The state holder emits the event on the main thread.
+            composeRule.waitUntil(TIMEOUT_MILLIS) {
+                shadowOf(Looper.getMainLooper()).idle()
+                events.isNotEmpty()
+            }
+            assertEquals(listOf("call"), events.map { it.type })
+        } finally {
+            collection.cancel()
+        }
     }
 
     @Test
-    fun malformedPayload_logsTheErrorWithoutCrashing() {
-        render("{not json")
+    fun input_keepsItsValueWhenTheSurfaceIsShownAgain() {
+        // Like a message that scrolls out of view and back.
+        var isShown by mutableStateOf(true)
+        render(CHECK_BOX) { surfaces -> if (isShown) surfaces() }
+        waitForText("Subscribe")
+        composeRule.onNode(isToggleable()).performClick()
+        waitForNode(isToggleable() and isOn())
 
-        composeRule.waitUntil(TIMEOUT_MILLIS) { loggedErrors().any { "VALIDATION_FAILED" in it } }
+        isShown = false
+        composeRule.onNode(isToggleable()).assertDoesNotExist()
+        isShown = true
+
+        waitForNode(isToggleable() and isOn())
     }
 
-    private fun loggedErrors() = ShadowLog.getLogsForTag("A2uiSurfaces").map { it.msg }
+    @Test
+    fun noSurfaces_takeNoSpace() {
+        composeRule.setContent { A2uiSurfaces(surfaces = emptyList(), modifier = Modifier.testTag("surfaces")) }
+
+        composeRule.onNodeWithTag("surfaces").assertDoesNotExist()
+    }
+
+    private fun message(payload: String) =
+        MessageEntity(
+            messageId = MESSAGE_ID,
+            threadId = "thread",
+            role = MessageRole.ASSISTANT,
+            textContent = "",
+            timestamp = 0,
+            processingStatus = MessageProcessingStatus.PROCESSED,
+            attachments = listOf(MessageAttachment(uri = "", mimeType = MessageAttachment.A2UI_MIME_TYPE, content = payload)),
+        )
 
     private companion object {
         const val TIMEOUT_MILLIS = 5_000L
+        const val MESSAGE_ID = "message"
         const val BASIC_CATALOG = "https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json"
 
         /** Two contacts, laid out like ChatApp's listContacts payload. */
@@ -167,6 +239,28 @@ class A2uiSurfacesTest {
                 {"id": "root", "component": "List", "direction": "vertical", "children": ["a", "b"]},
                 {"id": "a", "component": "Text", "text": "Item A"},
                 {"id": "b", "component": "Text", "text": "Item B"}
+              ]}}
+            ]
+            """.trimIndent()
+
+        val EVENT_BUTTON =
+            """
+            [
+              {"version": "v0.9", "createSurface": {"surfaceId": "s", "catalogId": "$BASIC_CATALOG"}},
+              {"version": "v0.9", "updateComponents": {"surfaceId": "s", "components": [
+                {"id": "root", "component": "Button", "child": "label", "action": {"event": {"name": "call"}}},
+                {"id": "label", "component": "Text", "text": "Call Alice"}
+              ]}}
+            ]
+            """.trimIndent()
+
+        val CHECK_BOX =
+            """
+            [
+              {"version": "v0.9", "createSurface": {"surfaceId": "s", "catalogId": "$BASIC_CATALOG"}},
+              {"version": "v0.9", "updateDataModel": {"surfaceId": "s", "path": "/", "value": {"subscribed": false}}},
+              {"version": "v0.9", "updateComponents": {"surfaceId": "s", "components": [
+                {"id": "root", "component": "CheckBox", "label": "Subscribe", "value": {"path": "/subscribed"}}
               ]}}
             ]
             """.trimIndent()

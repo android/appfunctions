@@ -43,6 +43,7 @@ import com.example.appfunctions.agent.domain.pendingintent.ConsumePendingIntentU
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
 import com.example.appfunctions.agent.domain.pendingintent.ObserveActivePendingIntentsUseCase
 import com.example.appfunctions.agent.domain.resolveDefaultModel
+import com.example.appfunctions.agent.ui.a2ui.A2uiSurfacesStateHolder
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -75,6 +76,7 @@ class AgentDemoViewModel
         private val consumePendingIntentUseCase: ConsumePendingIntentUseCase,
         private val getInstalledAppsUseCase: GetInstalledAppsUseCase,
         private val getAppFunctionsUseCase: GetAppFunctionsUseCase,
+        private val a2uiSurfacesStateHolder: A2uiSurfacesStateHolder,
     ) : ViewModel() {
         private val _uiState = MutableStateFlow<AgentUiState>(AgentUiState.Loading)
         val uiState: StateFlow<AgentUiState> = _uiState.asStateFlow()
@@ -87,6 +89,8 @@ class AgentDemoViewModel
         private var createLiveThreadJob: Job? = null
 
         init {
+            addCloseable(a2uiSurfacesStateHolder)
+
             viewModelScope.launch {
                 settingsRepository.geminiApiKey.collectLatest { geminiApiKey ->
                     val choicesByProvider =
@@ -132,6 +136,26 @@ class AgentDemoViewModel
                     if (currentState is AgentUiState.Loaded) {
                         _uiState.value =
                             currentState.copy(activePendingActionIds = activePendingActionIds)
+                    }
+                }
+            }
+
+            viewModelScope.launch {
+                a2uiSurfacesStateHolder.surfaces.collect { a2uiSurfaces ->
+                    val currentState = _uiState.value
+                    if (currentState is AgentUiState.Loaded) {
+                        _uiState.value = currentState.copy(a2uiSurfaces = a2uiSurfaces)
+                    }
+                }
+            }
+
+            viewModelScope.launch {
+                // Events aren't sent back to the agent or the app yet, so the user is told that
+                // nothing happens.
+                a2uiSurfacesStateHolder.events.collect { event ->
+                    val currentState = _uiState.value
+                    if (currentState is AgentUiState.Loaded) {
+                        _uiState.value = currentState.copy(unsupportedA2uiEvent = event.type)
                     }
                 }
             }
@@ -217,11 +241,14 @@ class AgentDemoViewModel
                                 installedApps = config.installedApps,
                                 availableModels = config.modelChoices.availableModels,
                                 defaultModel = config.modelChoices.defaultModel,
+                                a2uiSurfaces = a2uiSurfacesStateHolder.surfaces.value,
+                                unsupportedA2uiEvent = currentLoadedState?.unsupportedA2uiEvent,
                             )
 
                         if (currentThread == null) {
                             observationJob?.cancel()
                             observationJob = null
+                            a2uiSurfacesStateHolder.setMessages(emptyList())
                         } else if (observationJob == null || previousThreadId != currentThread.threadId) {
                             observationJob?.cancel()
                             observationJob =
@@ -229,6 +256,7 @@ class AgentDemoViewModel
                                     launch {
                                         getChatHistoryUseCase(currentThread.threadId).collect {
                                                 messages ->
+                                            a2uiSurfacesStateHolder.setMessages(messages)
                                             val currentState = _uiState.value
                                             if (currentState is AgentUiState.Loaded) {
                                                 _uiState.value =
@@ -343,6 +371,11 @@ class AgentDemoViewModel
                 AgentUiEvent.OnDismissLiveSetupPrompt -> {
                     clearPendingLiveTarget()
                     liveSetupPrompt.value = null
+                }
+                AgentUiEvent.OnUnsupportedA2uiEventShown -> {
+                    if (currentState is AgentUiState.Loaded) {
+                        _uiState.value = currentState.copy(unsupportedA2uiEvent = null)
+                    }
                 }
             }
         }

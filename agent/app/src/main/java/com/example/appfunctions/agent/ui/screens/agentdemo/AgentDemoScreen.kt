@@ -21,6 +21,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.icu.text.ListFormatter
 import android.provider.Settings
+import android.widget.Toast
+import androidx.a2ui.model.processor.A2uiSurfaceModel
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -136,7 +138,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.appfunctions.agent.R
 import com.example.appfunctions.agent.data.LlmModel
-import com.example.appfunctions.agent.data.db.entities.MessageAttachment.Companion.A2UI_MIME_TYPE
 import com.example.appfunctions.agent.data.db.entities.MessageEntity
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
 import com.example.appfunctions.agent.data.db.entities.MessageRole
@@ -156,6 +157,7 @@ import kotlinx.coroutines.launch
 fun AgentDemoScreen(viewModel: AgentDemoViewModel = hiltViewModel()) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val activity = LocalActivity.current
+    val context = LocalContext.current
 
     val audioPermissionLauncher =
         rememberLauncherForActivityResult(
@@ -188,6 +190,19 @@ fun AgentDemoScreen(viewModel: AgentDemoViewModel = hiltViewModel()) {
                 viewModel.onEvent(AgentUiEvent.OnLiveSessionLaunchResult(isLaunched))
             }
             else -> Unit
+        }
+    }
+
+    val unsupportedA2uiEvent = (uiState as? AgentUiState.Loaded)?.unsupportedA2uiEvent
+    LaunchedEffect(unsupportedA2uiEvent) {
+        if (unsupportedA2uiEvent != null) {
+            Toast
+                .makeText(
+                    context,
+                    context.getString(R.string.agent_demo_a2ui_event_not_supported, unsupportedA2uiEvent),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            viewModel.onEvent(AgentUiEvent.OnUnsupportedA2uiEventShown)
         }
     }
 
@@ -516,6 +531,7 @@ fun AgentDemoLoadedScreen(
                                     message.pendingIntentId in uiState.activePendingActionIds,
                                 installedApps = uiState.installedApps,
                                 onConfirmAction = { onEvent(AgentUiEvent.OnConfirmAction(it)) },
+                                a2uiSurfaces = uiState.a2uiSurfaces[message.messageId].orEmpty(),
                             )
                         }
                     }
@@ -868,6 +884,7 @@ fun MessageBubble(
     isValidAction: Boolean,
     installedApps: List<AppInfo>,
     onConfirmAction: (String) -> Unit,
+    a2uiSurfaces: List<A2uiSurfaceModel> = emptyList(),
 ) {
     val alignment = if (message.role == MessageRole.USER) Alignment.End else Alignment.Start
     val isError = message.processingStatus == MessageProcessingStatus.FAILED
@@ -1056,13 +1073,14 @@ fun MessageBubble(
                                 .clip(RoundedCornerShape(16.dp)),
                         contentScale = ContentScale.Crop,
                     )
-                } else if (attachment.mimeType == A2UI_MIME_TYPE && attachment.content != null) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    A2uiSurfaces(
-                        payload = attachment.content,
-                        modifier = Modifier.fillMaxWidth(0.85f),
-                    )
                 }
+            }
+            if (a2uiSurfaces.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                A2uiSurfaces(
+                    surfaces = a2uiSurfaces,
+                    modifier = Modifier.fillMaxWidth(0.85f),
+                )
             }
         }
     }

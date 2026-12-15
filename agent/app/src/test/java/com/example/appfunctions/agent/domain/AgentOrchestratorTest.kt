@@ -46,6 +46,8 @@ import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 import com.example.appfunctions.agent.domain.appfunction.ConvertInputToAppFunctionDataUseCase
 import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionResult
 import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionUseCase
+import com.example.appfunctions.agent.domain.appfunction.ExtractA2uiResourcesUseCase
+import com.example.appfunctions.agent.domain.appfunction.ExtractA2uiResourcesUseCase.Companion.SHOWN_TO_USER
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsParams
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsUseCase
 import com.example.appfunctions.agent.domain.appfunction.LoadResultImagesUseCase
@@ -67,6 +69,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -115,6 +118,7 @@ class AgentOrchestratorTest {
                 convertInputToAppFunctionDataUseCase = convertInputToAppFunctionDataUseCase,
                 executeAppFunctionUseCase = executeAppFunctionUseCase,
                 loadResultImagesUseCase = LoadResultImagesUseCase(resultImageReader),
+                extractA2uiResourcesUseCase = ExtractA2uiResourcesUseCase(setOf(BASIC_CATALOG)),
                 savePendingIntentUseCase = savePendingIntentUseCase,
             )
     }
@@ -687,36 +691,162 @@ class AgentOrchestratorTest {
         }
 
     @Test
-    fun `observeAndProcessMessages extracts A2UI attachments when tool returns A2UI resources`() {
+    fun `observeAndProcessMessages attaches the A2UI payloads of a result that the chat can render instead of sending them to the model`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "show my contacts")
+            val thread = createThread(threadId)
+            val llmProvider = mockk<LlmProvider>()
+            mockAppFunctions(listOf(createMockTool(CHAT_PKG, LIST_CONTACTS)))
+            setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider)
+            val payload = contactsA2uiPayload("contacts_1")
+            val contacts = JSONArray().put(JSONObject().put("contactDisplayName", "Alice Smith"))
+            setupTwoStepToolCallAndExecution(
+                llmProvider = llmProvider,
+                toolCall = LlmResponsePart.ToolCall(CHAT_PKG, LIST_CONTACTS, emptyMap(), "call_1"),
+                secondResponseText = "Here are your contacts.",
+                toolResultJson =
+                    JSONObject()
+                        .put("contacts", contacts)
+                        .put("resources", JSONArray().put(a2uiResource(payload)))
+                        .toString(),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            // The model gets the contacts, but not the A2UI payload that shows them to the user.
+            val expectedResultForModel =
+                JSONObject()
+                    .put("contacts", contacts)
+                    .put("resources", JSONArray().put(a2uiResource(SHOWN_TO_USER)))
+            coVerify {
+                llmProvider.generateResponse(
+                    previousInteractionId = "interaction_1",
+                    input =
+                        match<LlmInput.ToolResponse> { input ->
+                            input.outputs.single().result.isJsonEqualTo(expectedResultForModel)
+                        },
+                    tools = any(),
+                    apiKey = any(),
+                    modelName = any(),
+                )
+            }
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = "Here are your contacts.",
+                    processingStatus = MessageProcessingStatus.PROCESSED,
+                    pendingIntentId = null,
+                    targetPackageName = null,
+                    attachments = listOf(a2uiAttachment(payload)),
+                )
+            }
+        }
+
+    @Test
+    fun `observeAndProcessMessages sends the A2UI payloads that the chat can't render to the model without attaching them`() =
         runTest {
             val threadId = "thread_1"
             val message = createUserMessage(threadId, "text Alice that I'm late")
             val thread = createThread(threadId)
             val llmProvider = mockk<LlmProvider>()
-
-            val previewTool = createMockTool("com.example.chatapp", "fetchSendMessageDetails")
-            mockAppFunctions(listOf(previewTool))
+            mockAppFunctions(listOf(createMockTool(CHAT_PKG, FETCH_SEND_MESSAGE_DETAILS)))
             setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider)
-
-            val a2uiPayload = """[{"version":"v0.9","deleteSurface":{"surfaceId":"preview"}}]"""
-            val a2uiResource =
-                JSONObject().put("mimeType", MessageAttachment.A2UI_MIME_TYPE).put("content", a2uiPayload)
-            val textResource = JSONObject().put("mimeType", "text/plain").put("content", "ignored")
-            val toolCall =
-                LlmResponsePart.ToolCall(
-                    packageName = "com.example.chatapp",
-                    functionId = "fetchSendMessageDetails",
-                    arguments = mapOf("endpointValue" to "alice", "messageBody" to "I'm late"),
-                    callId = "call_1",
-                )
+            // Like ChatApp's fetchSendMessageDetails, whose catalog the agent doesn't support.
+            val payload =
+                JSONArray()
+                    .put(
+                        JSONObject()
+                            .put("version", "v0.9")
+                            .put("createSurface", JSONObject().put("surfaceId", "surface_1").put("catalogId", COMMS_CATALOG)),
+                    ).toString()
+            val toolResultJson = JSONObject().put("resources", JSONArray().put(a2uiResource(payload))).toString()
             setupTwoStepToolCallAndExecution(
                 llmProvider = llmProvider,
-                toolCall = toolCall,
-                secondResponseText = "Here is a preview.",
-                toolResultJson =
-                    JSONObject()
-                        .put("resources", JSONArray().put(textResource).put(a2uiResource))
-                        .toString(),
+                toolCall =
+                    LlmResponsePart.ToolCall(
+                        packageName = CHAT_PKG,
+                        functionId = FETCH_SEND_MESSAGE_DETAILS,
+                        arguments = mapOf("endpointValue" to "1", "messageBody" to "I'm late"),
+                        callId = "call_1",
+                    ),
+                secondResponseText = "Should I send it?",
+                toolResultJson = toolResultJson,
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify {
+                llmProvider.generateResponse(
+                    previousInteractionId = "interaction_1",
+                    input =
+                        LlmInput.ToolResponse(
+                            listOf(
+                                ToolOutput(
+                                    functionId = FETCH_SEND_MESSAGE_DETAILS,
+                                    callId = "call_1",
+                                    result = toolResultJson,
+                                ),
+                            ),
+                        ),
+                    tools = any(),
+                    apiKey = any(),
+                    modelName = any(),
+                )
+            }
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = "Should I send it?",
+                    processingStatus = MessageProcessingStatus.PROCESSED,
+                    pendingIntentId = null,
+                    targetPackageName = null,
+                    attachments = emptyList(),
+                )
+            }
+        }
+
+    @Test
+    fun `observeAndProcessMessages attaches the A2UI payloads of every turn and the images of the latest one`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "show my contacts and draw a dog")
+            val thread = createThread(threadId)
+            val llmProvider = mockk<LlmProvider>()
+            val listContactsTool = createMockTool(CHAT_PKG, LIST_CONTACTS)
+            mockAppFunctions(listOf(listContactsTool, generateImageTool))
+            setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider)
+            resultImageReader.addImage(generatedImageUri(1), ToolOutputImage(mimeType = "image/png", data = byteArrayOf(1)))
+            resultImageReader.addImage(generatedImageUri(2), ToolOutputImage(mimeType = "image/png", data = byteArrayOf(2)))
+            every {
+                convertInputToAppFunctionDataUseCase(any(), any(), any())
+            } returns Result.success(AppFunctionData.EMPTY)
+            val firstPayload = contactsA2uiPayload("contacts_1")
+            val secondPayload = contactsA2uiPayload("contacts_2")
+            coEvery {
+                executeAppFunctionUseCase(function = listContactsTool, parameters = any(), threadId = any())
+            } returnsMany
+                listOf(firstPayload, secondPayload).map { payload ->
+                    ExecuteAppFunctionResult.Data(
+                        AppFunctionData.EMPTY,
+                        JSONObject().put("resources", JSONArray().put(a2uiResource(payload))).toString(),
+                    )
+                }
+            coEvery {
+                executeAppFunctionUseCase(function = generateImageTool, parameters = any(), threadId = any())
+            } returnsMany listOf(generatedImageResult(generatedImageUri(1)), generatedImageResult(generatedImageUri(2)))
+            mockLlmResponses(
+                llmProvider,
+                mutableListOf(),
+                mutableListOf(),
+                mutableListOf(),
+                success("i1", LlmResponsePart.ToolCall(CHAT_PKG, LIST_CONTACTS, emptyMap(), "c1")),
+                success("i2", generateImageCall("c2")),
+                success("i3", LlmResponsePart.ToolCall(CHAT_PKG, LIST_CONTACTS, emptyMap(), "c3")),
+                success("i4", generateImageCall("c4")),
+                LlmResponse.Success("i5", listOf(LlmResponsePart.Text("Here are your contacts and a dog."))),
             )
 
             agentOrchestrator.observeAndProcessMessages(threadId)
@@ -725,22 +855,19 @@ class AgentOrchestratorTest {
                 sendMessageUseCase(
                     threadId = threadId,
                     role = MessageRole.ASSISTANT,
-                    textContent = "Here is a preview.",
+                    textContent = "Here are your contacts and a dog.",
                     processingStatus = MessageProcessingStatus.PROCESSED,
                     pendingIntentId = null,
                     targetPackageName = null,
                     attachments =
                         listOf(
-                            MessageAttachment(
-                                uri = "",
-                                mimeType = MessageAttachment.A2UI_MIME_TYPE,
-                                content = a2uiPayload,
-                            ),
+                            a2uiAttachment(firstPayload),
+                            a2uiAttachment(secondPayload),
+                            MessageAttachment(uri = generatedImageUri(2), mimeType = "image/png"),
                         ),
                 )
             }
         }
-    }
 
     @Test
     fun `progressive disclosure loads functions within the turn and shows each level`() =
@@ -1444,6 +1571,37 @@ class AgentOrchestratorTest {
 
     private fun generatedImageUri(number: Int) = "content://com.example.appfunctions.agent.fileprovider/cache/generated_$number.png"
 
+    /** An A2UI payload of the Basic Catalog that lists contacts on the surface [surfaceId]. */
+    private fun contactsA2uiPayload(surfaceId: String): String =
+        JSONArray()
+            .put(
+                JSONObject()
+                    .put("version", "v0.9")
+                    .put("createSurface", JSONObject().put("surfaceId", surfaceId).put("catalogId", BASIC_CATALOG)),
+            ).put(
+                JSONObject()
+                    .put("version", "v0.9")
+                    .put(
+                        "updateComponents",
+                        JSONObject()
+                            .put("surfaceId", surfaceId)
+                            .put(
+                                "components",
+                                JSONArray().put(
+                                    JSONObject().put("id", "root").put("component", "Text").put("text", "Alice Smith"),
+                                ),
+                            ),
+                    ),
+            ).toString()
+
+    private fun a2uiResource(content: String) = JSONObject().put("mimeType", MessageAttachment.A2UI_MIME_TYPE).put("content", content)
+
+    private fun a2uiAttachment(payload: String) =
+        MessageAttachment(uri = "", mimeType = MessageAttachment.A2UI_MIME_TYPE, content = payload)
+
+    private fun String.isJsonEqualTo(expected: JSONObject): Boolean =
+        Json.parseToJsonElement(this) == Json.parseToJsonElement(expected.toString())
+
     private fun createUserMessage(
         threadId: String,
         textContent: String,
@@ -1607,5 +1765,10 @@ class AgentOrchestratorTest {
         const val SET_WALLPAPER = "setWallpaper"
         const val TOOL_SEARCH_MODEL = "gemini-3.6-flash"
         const val EXPAND_APP_RESULT = "{\"instructions\":\"Notes app\"}"
+        const val CHAT_PKG = "com.example.chatapp"
+        const val LIST_CONTACTS = "listContacts"
+        const val FETCH_SEND_MESSAGE_DETAILS = "fetchSendMessageDetails"
+        const val BASIC_CATALOG = "https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json"
+        const val COMMS_CATALOG = "https://developers.google.com/connected-apps/a2ui/v0_9/comms_catalog_preview.json"
     }
 }

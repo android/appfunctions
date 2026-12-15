@@ -32,6 +32,7 @@ import com.example.appfunctions.agent.domain.appfunction.AppFunctionExceptionFor
 import com.example.appfunctions.agent.domain.appfunction.ConvertInputToAppFunctionDataUseCase
 import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionResult
 import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionUseCase
+import com.example.appfunctions.agent.domain.appfunction.ExtractA2uiResourcesUseCase
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsParams
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsUseCase
 import com.example.appfunctions.agent.domain.appfunction.LoadResultImagesUseCase
@@ -54,12 +55,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.util.UUID
 import javax.inject.Inject
@@ -82,6 +78,7 @@ class AgentOrchestrator
         private val convertInputToAppFunctionDataUseCase: ConvertInputToAppFunctionDataUseCase,
         private val executeAppFunctionUseCase: ExecuteAppFunctionUseCase,
         private val loadResultImagesUseCase: LoadResultImagesUseCase,
+        private val extractA2uiResourcesUseCase: ExtractA2uiResourcesUseCase,
         private val savePendingIntentUseCase: SavePendingIntentUseCase,
     ) {
         private val _status = MutableStateFlow<AgentStatus>(AgentStatus.Idle)
@@ -410,6 +407,7 @@ class AgentOrchestrator
         ): ExecuteToolCallsResult {
             val results = mutableListOf<ToolOutput>()
             val attachments = mutableListOf<MessageAttachment>()
+            val surfaces = mutableListOf<MessageAttachment>()
             val exploredApps = mutableListOf<String>()
             val discoveredTools = mutableListOf<AppFunctionMetadata>()
             // The tool search tool and every function it can load, including those it loaded in
@@ -506,16 +504,17 @@ class AgentOrchestrator
                 ) {
                     is ExecuteAppFunctionResult.Data -> {
                         val resultImages = loadResultImagesUseCase(matchingTool, executionResult)
+                        val a2uiResources = extractA2uiResourcesUseCase(executionResult)
                         results.add(
                             ToolOutput(
                                 functionId = toolCall.functionId,
                                 callId = toolCall.callId,
-                                result = executionResult.formattedJson + resultImages.skipped.toNotes(),
+                                result = a2uiResources.resultForModel + resultImages.skipped.toNotes(),
                                 images = resultImages.images,
                             ),
                         )
                         executionResult.toAttachment()?.let(attachments::add)
-                        attachments += extractA2uiAttachments(executionResult.formattedJson)
+                        surfaces += a2uiResources.attachments
                     }
 
                     is ExecuteAppFunctionResult.ToolsDiscovered -> {
@@ -592,10 +591,12 @@ class AgentOrchestrator
             }
             // The reply shows only the images of the latest turn that produced any, not the
             // intermediate ones of an iterative flow (e.g. generate → inspect → generate again).
+            // It shows the A2UI surfaces of every turn, since each shows the result of a call.
             if (attachments.isNotEmpty()) {
-                capturedAttachments.clear()
+                capturedAttachments.retainAll { it.mimeType == A2UI_MIME_TYPE }
                 capturedAttachments += attachments
             }
+            capturedAttachments += surfaces
             return ExecuteToolCallsResult.Success(results)
         }
 
@@ -676,16 +677,6 @@ class AgentOrchestrator
             joinToString(separator = "") { skipped ->
                 "\nImage ${skipped.uri ?: "in the result"} was not attached because ${skipped.reason}."
             }
-
-        /** Extracts the A2UI payloads of an `AppFunctionResourceContainer` result's `resources`. */
-        private fun extractA2uiAttachments(jsonString: String): List<MessageAttachment> =
-            runCatching {
-                Json.parseToJsonElement(jsonString).jsonObject["resources"]?.jsonArray.orEmpty()
-                    .map { it.jsonObject }
-                    .filter { it["mimeType"]?.jsonPrimitive?.contentOrNull == A2UI_MIME_TYPE }
-                    .mapNotNull { it["content"]?.jsonPrimitive?.contentOrNull }
-                    .map { MessageAttachment(uri = "", mimeType = A2UI_MIME_TYPE, content = it) }
-            }.getOrDefault(emptyList())
 
         private companion object {
             const val TAG = "AgentOrchestrator"
