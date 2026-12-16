@@ -15,37 +15,114 @@
  */
 package com.example.appfunctions.agent.ui.a2ui
 
-import androidx.a2ui.model.processor.A2uiSurfaceModel
+import androidx.a2ui.model.protocol.A2uiClientErrorMessage
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.material3.a2ui.A2uiSurface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.example.appfunctions.agent.R
+import com.example.appfunctions.agent.ui.theme.AppFunctionsAgentTheme
 
 /**
- * Renders A2UI [surfaces], which [A2uiSurfacesStateHolder] owns, with Material 3. Takes up no space
- * when there are no surfaces.
+ * Renders what the A2UI attachments of a message show, which [A2uiSurfacesStateHolder] owns: their
+ * surfaces with Material 3, and the errors of the payloads that couldn't be rendered. Takes up no
+ * space when there is neither.
  */
 @Composable
 fun A2uiSurfaces(
-    surfaces: List<A2uiSurfaceModel>,
+    content: A2uiMessageSurfaces,
     modifier: Modifier = Modifier,
 ) {
-    if (surfaces.isEmpty()) {
+    if (content.surfaces.isEmpty() && content.errors.isEmpty()) {
         return
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        surfaces.forEach { surface ->
-            key(surface.id) {
+        content.surfaces.forEach { surface ->
+            // Keyed by instance: the payloads of a message can use the same surface IDs.
+            key(surface) {
                 // The chat is a LazyColumn, and a List in a surface can't be measured with unbounded height.
                 A2uiSurface(surfaceModel = surface, modifier = Modifier.heightIn(max = MAX_SURFACE_HEIGHT))
+            }
+        }
+        if (content.errors.isNotEmpty()) {
+            A2uiErrors(errors = content.errors)
+        }
+    }
+}
+
+/** Tells the user that the app returned A2UI that couldn't be rendered, with the [errors] it caused. */
+@Composable
+fun A2uiErrors(
+    errors: List<A2uiClientErrorMessage>,
+    modifier: Modifier = Modifier,
+) {
+    val color = MaterialTheme.colorScheme.onErrorContainer
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.errorContainer,
+    ) {
+        Row(modifier = Modifier.padding(12.dp)) {
+            Icon(imageVector = Icons.Filled.Warning, contentDescription = null, tint = color)
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = stringResource(R.string.agent_demo_a2ui_errors),
+                    color = color,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                errors.take(MAX_SHOWN_ERRORS).forEach { error ->
+                    Text(text = error.message, color = color, style = MaterialTheme.typography.bodySmall)
+                }
+                val hiddenErrors = errors.size - MAX_SHOWN_ERRORS
+                if (hiddenErrors > 0) {
+                    Text(
+                        text = pluralStringResource(R.plurals.agent_demo_a2ui_more_errors, hiddenErrors, hiddenErrors),
+                        color = color,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         }
     }
 }
 
+@Preview(showBackground = true)
+@Composable
+private fun A2uiErrorsPreview() {
+    AppFunctionsAgentTheme {
+        A2uiErrors(
+            errors =
+                listOf(
+                    A2uiClientErrorMessage(
+                        code = "RUNTIME_ERROR",
+                        surfaceId = "contacts",
+                        message = "Catalog with ID 'https://example.com/catalog.json' not found.",
+                    ),
+                ),
+        )
+    }
+}
+
 /** A large value to cap the height of lazy lists in a surface, without cutting off other content. */
 private val MAX_SURFACE_HEIGHT = 4_000.dp
+
+/** The number of errors shown in full; the others are counted. */
+private const val MAX_SHOWN_ERRORS = 3

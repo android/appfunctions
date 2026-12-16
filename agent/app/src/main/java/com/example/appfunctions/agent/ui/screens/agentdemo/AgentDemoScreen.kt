@@ -22,7 +22,6 @@ import android.content.pm.PackageManager
 import android.icu.text.ListFormatter
 import android.provider.Settings
 import android.widget.Toast
-import androidx.a2ui.model.processor.A2uiSurfaceModel
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -144,6 +143,7 @@ import com.example.appfunctions.agent.data.db.entities.MessageRole
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 import com.example.appfunctions.agent.domain.AgentStatus
 import com.example.appfunctions.agent.domain.appfunction.AppInfo
+import com.example.appfunctions.agent.ui.a2ui.A2uiMessageSurfaces
 import com.example.appfunctions.agent.ui.a2ui.A2uiSurfaces
 import com.example.appfunctions.agent.ui.screens.debugging.LazyExposedDropdownMenu
 import com.example.appfunctions.agent.ui.screens.main.StatusWarningDialog
@@ -531,7 +531,7 @@ fun AgentDemoLoadedScreen(
                                     message.pendingIntentId in uiState.activePendingActionIds,
                                 installedApps = uiState.installedApps,
                                 onConfirmAction = { onEvent(AgentUiEvent.OnConfirmAction(it)) },
-                                a2uiSurfaces = uiState.a2uiSurfaces[message.messageId].orEmpty(),
+                                a2uiSurfaces = uiState.a2uiSurfaces[message.messageId] ?: A2uiMessageSurfaces(),
                             )
                         }
                     }
@@ -884,7 +884,7 @@ fun MessageBubble(
     isValidAction: Boolean,
     installedApps: List<AppInfo>,
     onConfirmAction: (String) -> Unit,
-    a2uiSurfaces: List<A2uiSurfaceModel> = emptyList(),
+    a2uiSurfaces: A2uiMessageSurfaces = A2uiMessageSurfaces(),
 ) {
     val alignment = if (message.role == MessageRole.USER) Alignment.End else Alignment.Start
     val isError = message.processingStatus == MessageProcessingStatus.FAILED
@@ -1075,10 +1075,10 @@ fun MessageBubble(
                     )
                 }
             }
-            if (a2uiSurfaces.isNotEmpty()) {
+            if (a2uiSurfaces.surfaces.isNotEmpty() || a2uiSurfaces.errors.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(6.dp))
                 A2uiSurfaces(
-                    surfaces = a2uiSurfaces,
+                    content = a2uiSurfaces,
                     modifier = Modifier.fillMaxWidth(0.85f),
                 )
             }

@@ -15,6 +15,7 @@
  */
 package com.example.appfunctions.agent.ui.screens.agentdemo
 
+import androidx.a2ui.model.protocol.A2uiClientErrorMessage
 import androidx.a2ui.model.protocol.A2uiClientEventMessage
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
@@ -45,6 +46,7 @@ import com.example.appfunctions.agent.domain.live.CheckVoiceServiceActiveUseCase
 import com.example.appfunctions.agent.domain.pendingintent.ConsumePendingIntentUseCase
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
 import com.example.appfunctions.agent.domain.pendingintent.ObserveActivePendingIntentsUseCase
+import com.example.appfunctions.agent.ui.a2ui.A2uiMessageSurfaces
 import com.example.appfunctions.agent.ui.a2ui.A2uiSurfacesStateHolder
 import com.example.appfunctions.agent.ui.a2ui.FakeA2uiMessageProcessor
 import com.example.appfunctions.agent.ui.a2ui.FakeA2uiSurfaceModel
@@ -584,8 +586,27 @@ class AgentDemoViewModelTest {
                 )
 
             assertEquals(
-                mapOf("msg-1" to listOf(FakeA2uiSurfaceModel("contacts"))),
+                mapOf("msg-1" to A2uiMessageSurfaces(surfaces = listOf(FakeA2uiSurfaceModel("contacts")))),
                 (viewModel.uiState.value as AgentUiState.Loaded).a2uiSurfaces,
+            )
+        }
+
+    @Test
+    fun `uiState shows the errors of A2UI payloads that couldn't be rendered`() =
+        runTest {
+            threadsFlow.value = listOf(ThreadEntity("thread-1", System.currentTimeMillis(), testModelPro, null))
+            viewModel = createViewModel()
+            messagesFlow.value = listOf(assistantMessage("msg-1", a2uiPayloads = listOf("contacts", "groups")))
+            val error = A2uiClientErrorMessage(code = "RUNTIME_ERROR", surfaceId = "groups", message = "Catalog not found.")
+
+            a2uiProcessors[1].processError(error)
+
+            assertEquals(
+                A2uiMessageSurfaces(
+                    surfaces = listOf(FakeA2uiSurfaceModel("contacts"), FakeA2uiSurfaceModel("groups")),
+                    errors = listOf(error),
+                ),
+                (viewModel.uiState.value as AgentUiState.Loaded).a2uiSurfaces["msg-1"],
             )
         }
 
@@ -605,7 +626,7 @@ class AgentDemoViewModelTest {
             viewModel.onEvent(AgentUiEvent.OnThreadSelected("thread-2"))
 
             assertEquals(
-                mapOf("msg-2" to listOf(FakeA2uiSurfaceModel("groups"))),
+                mapOf("msg-2" to A2uiMessageSurfaces(surfaces = listOf(FakeA2uiSurfaceModel("groups")))),
                 (viewModel.uiState.value as AgentUiState.Loaded).a2uiSurfaces,
             )
         }

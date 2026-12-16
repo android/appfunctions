@@ -18,6 +18,7 @@ package com.example.appfunctions.agent.ui.a2ui
 import android.app.Application
 import androidx.a2ui.compose.runtime.A2uiMessageParser
 import androidx.a2ui.compose.ui.A2uiMessageProcessor
+import androidx.a2ui.model.protocol.A2uiClientErrorMessage
 import androidx.test.core.app.ApplicationProvider
 import com.example.appfunctions.agent.data.db.entities.MessageAttachment
 import com.example.appfunctions.agent.data.db.entities.MessageEntity
@@ -37,7 +38,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowLog
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -78,8 +78,22 @@ class A2uiSurfacesStateHolderTest {
 
             assertEquals(
                 mapOf("m1" to listOf("contacts", "favorites"), "m2" to listOf("groups")),
-                stateHolder.surfaces.value.mapValues { (_, surfaces) -> surfaces.map { it.id } },
+                stateHolder.surfaces.value.mapValues { (_, content) -> content.surfaces.map { it.id } },
             )
+        }
+
+    @Test
+    fun `setMessages processes each payload of a message on its own, so their surface IDs don't conflict`() =
+        runTest {
+            val stateHolder = createStateHolder()
+
+            // Like two calls to a function that always uses the same surface ID.
+            stateHolder.setMessages(listOf(message("m1", surfacePayload("preview"), surfacePayload("preview"))))
+            advanceUntilIdle()
+
+            val content = stateHolder.surfaces.value.getValue("m1")
+            assertEquals(listOf("preview", "preview"), content.surfaces.map { it.id })
+            assertEquals(emptyList<A2uiClientErrorMessage>(), content.errors)
         }
 
     @Test
@@ -89,13 +103,13 @@ class A2uiSurfacesStateHolderTest {
             val message = message("m1", surfacePayload("contacts"))
             stateHolder.setMessages(listOf(message))
             advanceUntilIdle()
-            val surface = stateHolder.surfaces.value.getValue("m1").single()
+            val surface = stateHolder.surfaces.value.getValue("m1").surfaces.single()
 
             // A new message arrives in the thread.
             stateHolder.setMessages(listOf(message, message("m2", surfacePayload("groups"))))
             advanceUntilIdle()
 
-            assertSame(surface, stateHolder.surfaces.value.getValue("m1").single())
+            assertSame(surface, stateHolder.surfaces.value.getValue("m1").surfaces.single())
         }
 
     @Test
@@ -129,27 +143,30 @@ class A2uiSurfacesStateHolderTest {
         }
 
     @Test
-    fun `an invalid payload shows no surface and logs the error`() =
+    fun `an invalid payload shows no surface and reports the error`() =
         runTest {
             val stateHolder = createStateHolder()
 
-            stateHolder.setMessages(listOf(message("m1", "{not json")))
+            stateHolder.setMessages(listOf(message("m1", surfacePayload("contacts"), "{not json")))
             advanceUntilIdle()
 
-            assertEquals(emptyList<String>(), stateHolder.surfaces.value.getValue("m1").map { it.id })
-            assertTrue(loggedErrors().any { "VALIDATION_FAILED" in it })
+            // The valid payload of the message is still shown.
+            val content = stateHolder.surfaces.value.getValue("m1")
+            assertEquals(listOf("contacts"), content.surfaces.map { it.id })
+            assertEquals(listOf("VALIDATION_FAILED"), content.errors.map { it.code })
         }
 
     @Test
-    fun `a payload with a catalog that the chat can't render shows no surface and logs the error`() =
+    fun `a payload with a catalog that the chat can't render shows no surface and reports the error`() =
         runTest {
             val stateHolder = createStateHolder()
 
             stateHolder.setMessages(listOf(message("m1", surfacePayload("s", catalogId = "https://example.com/unknown.json"))))
             advanceUntilIdle()
 
-            assertEquals(emptyList<String>(), stateHolder.surfaces.value.getValue("m1").map { it.id })
-            assertTrue(loggedErrors().any { "not found" in it })
+            val content = stateHolder.surfaces.value.getValue("m1")
+            assertEquals(emptyList<String>(), content.surfaces.map { it.id })
+            assertTrue(content.errors.any { "Catalog with ID 'https://example.com/unknown.json' not found" in it.message })
         }
 
     @Test
@@ -163,8 +180,6 @@ class A2uiSurfacesStateHolderTest {
 
             assertFalse("m1" in stateHolder.surfaces.value)
         }
-
-    private fun loggedErrors() = ShadowLog.getLogsForTag("A2uiSurfacesStateHolder").map { it.msg }
 
     private fun message(
         messageId: String,
