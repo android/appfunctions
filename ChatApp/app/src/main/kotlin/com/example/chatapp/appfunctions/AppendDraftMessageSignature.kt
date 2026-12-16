@@ -15,6 +15,7 @@
  */
 package com.example.chatapp.appfunctions
 
+import androidx.appfunctions.AppFunctionInvalidArgumentException
 import androidx.appfunctions.AppFunctionSignature
 import androidx.appfunctions.ExperimentalAppFunctionsApi
 import androidx.appfunctions.metadata.AppFunctionMetadata
@@ -30,7 +31,8 @@ fun interface AppendDraftMessageSignature {
      * Appends or prefills text content into the currently active chat input bar.
      *
      * @param messageText The text content to prefill or append into the active chat input bar. If text is already present, messageText is appended with a space; otherwise it sets the draft. Cannot be blank.
-     * @return True if the message text was successfully appended to the active chat input bar, false otherwise.
+     * @return True if the message text was successfully appended to the active chat input bar.
+     * @throws AppFunctionInvalidArgumentException If messageText is empty or blank.
      */
     suspend fun appendDraftMessage(messageText: String): Boolean
 }

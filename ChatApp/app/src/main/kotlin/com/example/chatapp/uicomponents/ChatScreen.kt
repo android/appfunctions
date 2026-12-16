@@ -112,7 +112,9 @@ fun ChatScreen(
         remember(appFunctionManager) {
             if (Build.VERSION.SDK_INT >= 37) {
                 appFunctionManager?.getHandleAppFunctionRequestAdapter<AppendDraftMessageSignature>()
-            } else null
+            } else {
+                null
+            }
         }
 
     if (appFunctionManager != null && appendDraftAdapter != null) {
