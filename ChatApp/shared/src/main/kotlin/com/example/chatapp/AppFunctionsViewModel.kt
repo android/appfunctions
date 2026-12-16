@@ -16,6 +16,7 @@
 package com.example.chatapp
 
 import android.app.Application
+import android.util.Log
 import androidx.appfunctions.AppFunctionManager
 import androidx.appfunctions.AppFunctionSearchSpec
 import androidx.lifecycle.AndroidViewModel
@@ -86,7 +87,6 @@ class AppFunctionsViewModel
                 initialValue = AppFunctionsUiState(),
             )
 
-        @Suppress("RestrictedApi")
         private suspend fun loadAppFunctions(
             packageName: String,
             overrides: Map<String, Boolean> = emptyMap(),
@@ -101,12 +101,10 @@ class AppFunctionsViewModel
                     .getAppFunctionStates(functions.map { it.name })
                     .associateBy { it.functionName }
 
-            val inventoryMap = com.example.chatapp.appfunctions.`$BaseChatAppFunctionService_AppFunctionInventory`().functionIdToMetadataMap
-
             val functionInfos =
                 functions
                     .map {
-                        val isDefaultOff = inventoryMap[it.id]?.isEnabledByDefault == false
+                        val isDefaultOff = it.id in ADVANCED_FUNCTION_IDS
                         val osEnabled = statesByName[it.name]?.isEnabled ?: !isDefaultOff
                         val effectiveEnabled = overrides[it.id] ?: osEnabled
                         AppFunctionInfo(
@@ -118,7 +116,7 @@ class AppFunctionsViewModel
 
             val (advanced, baseline) =
                 functionInfos.partition { info ->
-                    inventoryMap[info.id]?.isEnabledByDefault == false
+                    info.id in ADVANCED_FUNCTION_IDS
                 }
 
             return AppFunctionsUiState(
@@ -151,8 +149,23 @@ class AppFunctionsViewModel
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    Log.w("AppFunctionsViewModel", "Failed to set app function enabled state for $id", e)
+                } finally {
                     localOverrides.update { it - id }
                 }
             }
+        }
+
+        companion object {
+            const val FUNCTION_ID_DELETE_MESSAGE =
+                "com.example.chatapp.appfunctions.BaseChatAppFunctionService#deleteMessage"
+            const val FUNCTION_ID_SEARCH_MESSAGES =
+                "com.example.chatapp.appfunctions.BaseChatAppFunctionService#searchMessages"
+
+            val ADVANCED_FUNCTION_IDS =
+                setOf(
+                    FUNCTION_ID_DELETE_MESSAGE,
+                    FUNCTION_ID_SEARCH_MESSAGES,
+                )
         }
     }

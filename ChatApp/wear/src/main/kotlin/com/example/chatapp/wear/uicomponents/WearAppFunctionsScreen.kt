@@ -15,6 +15,7 @@
  */
 package com.example.chatapp.wear.uicomponents
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -23,6 +24,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
 import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.ListHeader
@@ -31,8 +33,10 @@ import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.SwitchButton
 import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.lazy.TransformationSpec
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
+import com.example.chatapp.AppFunctionInfo
 import com.example.chatapp.AppFunctionsViewModel
 import com.example.chatapp.wear.R
 
@@ -69,76 +73,61 @@ fun WearAppFunctionsScreen(viewModel: AppFunctionsViewModel = hiltViewModel()) {
                     )
                 }
             } else {
-                if (uiState.advancedFunctions.isNotEmpty()) {
-                    item {
-                        ListHeader(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .transformedHeight(this, transformationSpec),
-                            transformation = SurfaceTransformation(transformationSpec),
-                        ) {
-                            Text(stringResource(R.string.advanced_features))
-                        }
-                    }
-
-                    items(uiState.advancedFunctions) { function ->
-                        SwitchButton(
-                            transformation = SurfaceTransformation(transformationSpec),
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .transformedHeight(this, transformationSpec),
-                            checked = function.isEnabled,
-                            onCheckedChange = { enabled ->
-                                viewModel.toggleFunction(function.id, enabled)
-                            },
-                            label = {
-                                val shortName = function.id.substringAfterLast("#").substringAfterLast(".")
-                                Text(text = shortName)
-                            },
-                            secondaryLabel = {
-                                Text(text = function.description ?: function.id)
-                            },
-                        )
-                    }
-                }
-
-                if (uiState.baselineFunctions.isNotEmpty()) {
-                    item {
-                        ListHeader(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .transformedHeight(this, transformationSpec),
-                            transformation = SurfaceTransformation(transformationSpec),
-                        ) {
-                            Text(stringResource(R.string.standard_functions))
-                        }
-                    }
-
-                    items(uiState.baselineFunctions) { function ->
-                        SwitchButton(
-                            transformation = SurfaceTransformation(transformationSpec),
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .transformedHeight(this, transformationSpec),
-                            checked = function.isEnabled,
-                            onCheckedChange = { enabled ->
-                                viewModel.toggleFunction(function.id, enabled)
-                            },
-                            label = {
-                                val shortName = function.id.substringAfterLast("#").substringAfterLast(".")
-                                Text(text = shortName)
-                            },
-                            secondaryLabel = {
-                                Text(text = function.description ?: function.id)
-                            },
-                        )
-                    }
-                }
+                appFunctionSection(
+                    headerTitleRes = R.string.advanced_features,
+                    functions = uiState.advancedFunctions,
+                    transformationSpec = transformationSpec,
+                    onToggle = viewModel::toggleFunction,
+                )
+                appFunctionSection(
+                    headerTitleRes = R.string.standard_functions,
+                    functions = uiState.baselineFunctions,
+                    transformationSpec = transformationSpec,
+                    onToggle = viewModel::toggleFunction,
+                )
             }
+        }
+    }
+}
+
+private fun TransformingLazyColumnScope.appFunctionSection(
+    @StringRes headerTitleRes: Int,
+    functions: List<AppFunctionInfo>,
+    transformationSpec: TransformationSpec,
+    onToggle: (String, Boolean) -> Unit,
+) {
+    if (functions.isNotEmpty()) {
+        item {
+            ListHeader(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .transformedHeight(this, transformationSpec),
+                transformation = SurfaceTransformation(transformationSpec),
+            ) {
+                Text(stringResource(headerTitleRes))
+            }
+        }
+
+        items(functions) { function ->
+            SwitchButton(
+                transformation = SurfaceTransformation(transformationSpec),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .transformedHeight(this, transformationSpec),
+                checked = function.isEnabled,
+                onCheckedChange = { enabled ->
+                    onToggle(function.id, enabled)
+                },
+                label = {
+                    val shortName = function.id.substringAfterLast("#").substringAfterLast(".")
+                    Text(text = shortName)
+                },
+                secondaryLabel = {
+                    Text(text = function.description ?: function.id)
+                },
+            )
         }
     }
 }

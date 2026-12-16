@@ -380,4 +380,17 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
                 "Me"
             }
     }
+
+    companion object {
+        const val FUNCTION_ID_DELETE_MESSAGE =
+            "com.example.chatapp.appfunctions.BaseChatAppFunctionService#deleteMessage"
+        const val FUNCTION_ID_SEARCH_MESSAGES =
+            "com.example.chatapp.appfunctions.BaseChatAppFunctionService#searchMessages"
+
+        val ADVANCED_FUNCTION_IDS =
+            setOf(
+                FUNCTION_ID_DELETE_MESSAGE,
+                FUNCTION_ID_SEARCH_MESSAGES,
+            )
+    }
 }

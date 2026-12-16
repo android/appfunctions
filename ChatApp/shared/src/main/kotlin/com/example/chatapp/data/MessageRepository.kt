@@ -168,8 +168,10 @@ class MessageRepositoryImpl
         ): Boolean =
             withContext(ioDispatcher) {
                 randomDelay()
+                if (query.isBlank()) return@withContext false
                 var deletedAny = false
                 inMemoryMessages.update { currentMap ->
+                    deletedAny = false
                     val targetKeys = if (recipientId != null) listOf(recipientId) else currentMap.keys
                     val newMap = currentMap.toMutableMap()
                     for (key in targetKeys) {
