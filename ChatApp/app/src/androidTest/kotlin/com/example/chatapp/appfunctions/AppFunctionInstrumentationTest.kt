@@ -15,6 +15,7 @@
  */
 package com.example.chatapp.appfunctions
 
+import android.app.appfunctions.AppFunctionActivityId
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -27,8 +28,11 @@ import androidx.appfunctions.AppFunctionSearchSpec
 import androidx.appfunctions.ExecuteAppFunctionRequest
 import androidx.appfunctions.ExecuteAppFunctionResponse
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -183,11 +187,11 @@ class AppFunctionInstrumentationTest {
         }
 
     @Test
-    fun testAppendDraftMessage_activityScoped_success() =
-        runBlocking<Unit> {
-            assumeTrue("AppFunctions activity scope requires API level 37+", Build.VERSION.SDK_INT >= 37)
+    fun testAppendDraftMessage_activityScoped_success() {
+        assumeTrue("AppFunctions activity scope requires API level 37+", Build.VERSION.SDK_INT >= 37)
 
-            val appendDraftMetadata =
+        val appendDraftMetadata =
+            runBlocking {
                 checkNotNull(
                     appFunctionManager
                         .searchAppFunctions(
@@ -195,54 +199,57 @@ class AppFunctionInstrumentationTest {
                         )
                         .firstOrNull { it.id.contains("appendDraft", ignoreCase = true) },
                 ) { "AppendDraftMessage metadata not found" }
-
-            val testRecipient = recipientsRepository.getAllRecipients().first()
-            val intent = Intent(Intent.ACTION_VIEW, chatLink(testRecipient.id), context, MainActivity::class.java)
-
-            ActivityScenario.launch<MainActivity>(intent).use {
-                composeRule.waitForIdle()
-                val functionName = AppFunctionName(context.packageName, appendDraftMetadata.id)
-                val states = appFunctionManager.getAppFunctionStates(listOf(functionName))
-                val activityId = states.singleOrNull()?.activityIds?.firstOrNull()
-                assertNotNull("Activity ID must be registered when ChatScreen is active", activityId)
-
-                val request =
-                    ExecuteAppFunctionRequest(
-                        targetPackageName = context.packageName,
-                        functionIdentifier = appendDraftMetadata.id,
-                        functionParameters =
-                            AppFunctionData.Builder(
-                                appendDraftMetadata.parameters,
-                                appendDraftMetadata.components,
-                            )
-                                .setString("messageText", "AppendDraftMessage test")
-                                .build(),
-                        activityId = activityId,
-                    )
-
-                val response = appFunctionManager.executeAppFunction(request)
-                val successResponse = assertIs<ExecuteAppFunctionResponse.Success>(response)
-                val returnValue =
-                    successResponse.returnValue
-                        .getBoolean(ExecuteAppFunctionResponse.Success.PROPERTY_RETURN_VALUE)
-                assertThat(returnValue).isTrue()
-
-                val inputText =
-                    composeRule
-                        .onNode(hasSetTextAction())
-                        .fetchSemanticsNode()
-                        .config[SemanticsProperties.EditableText]
-                        .text
-                assertThat(inputText).isEqualTo("AppendDraftMessage test")
             }
+
+        val testRecipient = recipientsRepository.getAllRecipients().first()
+        val intent = Intent(Intent.ACTION_VIEW, chatLink(testRecipient.id, null), context, MainActivity::class.java)
+
+        ActivityScenario.launch<MainActivity>(intent).use {
+            composeRule.onNodeWithText(testRecipient.name).assertIsDisplayed()
+
+            val functionName = AppFunctionName(context.packageName, appendDraftMetadata.id)
+            val states = runBlocking { appFunctionManager.getAppFunctionStates(listOf(functionName)) }
+            val activityId = checkNotNull(states.singleOrNull()?.activityIds?.firstOrNull()) {
+                "Activity ID must be registered when ChatScreen is active"
+            }
+
+            val request =
+                ExecuteAppFunctionRequest(
+                    targetPackageName = context.packageName,
+                    functionIdentifier = appendDraftMetadata.id,
+                    functionParameters =
+                        AppFunctionData.Builder(
+                            appendDraftMetadata.parameters,
+                            appendDraftMetadata.components,
+                        )
+                            .setString("messageText", "AppendDraftMessage test")
+                            .build(),
+                    activityId = activityId,
+                )
+
+            val response = runBlocking { appFunctionManager.executeAppFunction(request) }
+            val successResponse = assertIs<ExecuteAppFunctionResponse.Success>(response)
+            val returnValue =
+                successResponse.returnValue
+                    .getBoolean(ExecuteAppFunctionResponse.Success.PROPERTY_RETURN_VALUE)
+            assertThat(returnValue).isTrue()
+
+            val inputText =
+                composeRule
+                    .onNode(hasSetTextAction())
+                    .fetchSemanticsNode()
+                    .config[SemanticsProperties.EditableText]
+                    .text
+            assertThat(inputText).isEqualTo("AppendDraftMessage test")
         }
+    }
 
     @Test
-    fun testAppendDraftMessage_emptyContent_fails() =
-        runBlocking<Unit> {
-            assumeTrue("AppFunctions activity scope requires API level 37+", Build.VERSION.SDK_INT >= 37)
+    fun testAppendDraftMessage_emptyContent_fails() {
+        assumeTrue("AppFunctions activity scope requires API level 37+", Build.VERSION.SDK_INT >= 37)
 
-            val appendDraftMetadata =
+        val appendDraftMetadata =
+            runBlocking {
                 checkNotNull(
                     appFunctionManager
                         .searchAppFunctions(
@@ -250,37 +257,40 @@ class AppFunctionInstrumentationTest {
                         )
                         .firstOrNull { it.id.contains("appendDraft", ignoreCase = true) },
                 ) { "AppendDraftMessage metadata not found" }
-
-            val testRecipient = recipientsRepository.getAllRecipients().first()
-            val intent = Intent(Intent.ACTION_VIEW, chatLink(testRecipient.id), context, MainActivity::class.java)
-
-            ActivityScenario.launch<MainActivity>(intent).use {
-                composeRule.waitForIdle()
-                val functionName = AppFunctionName(context.packageName, appendDraftMetadata.id)
-                val states = appFunctionManager.getAppFunctionStates(listOf(functionName))
-                val activityId = states.singleOrNull()?.activityIds?.firstOrNull()
-                assertNotNull("Activity ID must be registered when ChatScreen is active", activityId)
-
-                val request =
-                    ExecuteAppFunctionRequest(
-                        targetPackageName = context.packageName,
-                        functionIdentifier = appendDraftMetadata.id,
-                        functionParameters =
-                            AppFunctionData.Builder(
-                                appendDraftMetadata.parameters,
-                                appendDraftMetadata.components,
-                            )
-                                .setString("messageText", "")
-                                .build(),
-                        activityId = activityId,
-                    )
-
-                val response = appFunctionManager.executeAppFunction(request)
-                val errorResponse = assertIs<ExecuteAppFunctionResponse.Error>(response)
-                val error = assertIs<AppFunctionInvalidArgumentException>(errorResponse.error)
-                assertThat(error).hasMessageThat().contains("Draft text cannot be empty or blank")
             }
+
+        val testRecipient = recipientsRepository.getAllRecipients().first()
+        val intent = Intent(Intent.ACTION_VIEW, chatLink(testRecipient.id, null), context, MainActivity::class.java)
+
+        ActivityScenario.launch<MainActivity>(intent).use {
+            composeRule.onNodeWithText(testRecipient.name).assertIsDisplayed()
+
+            val functionName = AppFunctionName(context.packageName, appendDraftMetadata.id)
+            val states = runBlocking { appFunctionManager.getAppFunctionStates(listOf(functionName)) }
+            val activityId = checkNotNull(states.singleOrNull()?.activityIds?.firstOrNull()) {
+                "Activity ID must be registered when ChatScreen is active"
+            }
+
+            val request =
+                ExecuteAppFunctionRequest(
+                    targetPackageName = context.packageName,
+                    functionIdentifier = appendDraftMetadata.id,
+                    functionParameters =
+                        AppFunctionData.Builder(
+                            appendDraftMetadata.parameters,
+                            appendDraftMetadata.components,
+                        )
+                            .setString("messageText", "")
+                            .build(),
+                    activityId = activityId,
+                )
+
+            val response = runBlocking { appFunctionManager.executeAppFunction(request) }
+            val errorResponse = assertIs<ExecuteAppFunctionResponse.Error>(response)
+            val error = assertIs<AppFunctionInvalidArgumentException>(errorResponse.error)
+            assertThat(error).hasMessageThat().contains("Draft text cannot be empty or blank")
         }
+    }
 
     /** Builds the deep link URI to launch MainActivity directly into the chat screen. */
     private fun chatLink(
