@@ -438,4 +438,112 @@ class AppFunctionInstrumentationTest {
             assertIs<AppFunctionCancelledException>(round2Error.error)
             assertThat(messageRepository.getMessages(testRecipient.id).first()).isNotEmpty()
         }
+
+    @Test
+    fun testCreateGroup_unambiguousMembers_succeedsWithoutElicitation() =
+        runBlocking<Unit> {
+            val createGroupMetadata =
+                appFunctionManager
+                    .searchAppFunctions(
+                        AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
+                    )
+                    .single { it.id == ChatAppFunctionService.FUNCTION_ID_CREATE_GROUP }
+
+            val request =
+                ExecuteAppFunctionRequest(
+                    targetPackageName = context.packageName,
+                    functionIdentifier = ChatAppFunctionService.FUNCTION_ID_CREATE_GROUP,
+                    functionParameters =
+                        AppFunctionData.Builder(
+                            createGroupMetadata.parameters,
+                            createGroupMetadata.packageMetadata.components,
+                        )
+                            .setString("groupName", "Lunch")
+                            .setStringList("memberNames", listOf("Alice", "Charlie"))
+                            .build(),
+                )
+
+            val response = appFunctionManager.executeAppFunction(request)
+            val success = assertIs<ExecuteAppFunctionResponse.Success>(response)
+            val createdGroup =
+                success.returnValue
+                    .getAppFunctionData(ExecuteAppFunctionResponse.Success.PROPERTY_RETURN_VALUE)
+                    ?.deserialize(ChatGroup::class.java)
+            assertThat(createdGroup?.name).isEqualTo("Lunch")
+            assertThat(createdGroup?.recipients?.map { it.email })
+                .containsExactly("alice@example.com", "charlie@example.com")
+        }
+
+    @OptIn(ExperimentalAppFunctionsApi::class)
+    @Test
+    fun testCreateGroup_ambiguousMember_elicitsFormWithDynamicEnumValues() =
+        runBlocking<Unit> {
+            val createGroupMetadata =
+                appFunctionManager
+                    .searchAppFunctions(
+                        AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
+                    )
+                    .single { it.id == ChatAppFunctionService.FUNCTION_ID_CREATE_GROUP }
+
+            val parameters =
+                AppFunctionData.Builder(
+                    createGroupMetadata.parameters,
+                    createGroupMetadata.packageMetadata.components,
+                )
+                    .setString("groupName", "Project Alpha")
+                    .setStringList("memberNames", listOf("Alice", "Bob"))
+                    .build()
+
+            // Round 1: "Bob" matches two contacts -> Form elicitation with dynamic enumValues
+            val round1Error =
+                assertIs<ExecuteAppFunctionResponse.Error>(
+                    appFunctionManager.executeAppFunction(
+                        ExecuteAppFunctionRequest(
+                            targetPackageName = context.packageName,
+                            functionIdentifier = ChatAppFunctionService.FUNCTION_ID_CREATE_GROUP,
+                            functionParameters = parameters,
+                        ),
+                    ),
+                )
+            val inputRequired = assertIs<AppFunctionInputRequiredException>(round1Error.error)
+            val disambiguateKey = BaseChatAppFunctionService.disambiguateMemberKey(0)
+            val contactForm =
+                assertIs<AppFunctionElicitationRequest.Form>(
+                    inputRequired.inputRequests[disambiguateKey],
+                )
+            val sealedState = checkNotNull(inputRequired.sealedRequestState)
+
+            // Round 2: Select Bob (bob2@example.com) and echo sealedRequestState
+            val round2Response =
+                appFunctionManager.executeAppFunction(
+                    ExecuteAppFunctionRequest.Builder(
+                        targetPackageName = context.packageName,
+                        functionIdentifier = ChatAppFunctionService.FUNCTION_ID_CREATE_GROUP,
+                        functionParameters = parameters,
+                    )
+                        .setInputResponses(
+                            mapOf(
+                                disambiguateKey to
+                                    AppFunctionElicitationResponse.FormData(
+                                        AppFunctionData.Builder(contactForm)
+                                            .setString(
+                                                AppFunctionElicitationResponse.FormData.PROPERTY_ELICITATION_VALUE,
+                                                "Bob Johnson (bob2@example.com)",
+                                            )
+                                            .build(),
+                                    ),
+                            ),
+                        )
+                        .setSealedRequestState(sealedState)
+                        .build(),
+                )
+            val success = assertIs<ExecuteAppFunctionResponse.Success>(round2Response)
+            val createdGroup =
+                success.returnValue
+                    .getAppFunctionData(ExecuteAppFunctionResponse.Success.PROPERTY_RETURN_VALUE)
+                    ?.deserialize(ChatGroup::class.java)
+            assertThat(createdGroup?.name).isEqualTo("Project Alpha")
+            assertThat(createdGroup?.recipients?.map { it.email })
+                .containsExactly("alice@example.com", "bob2@example.com")
+        }
 }
