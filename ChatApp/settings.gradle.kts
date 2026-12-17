@@ -31,6 +31,9 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        maven {
+            url = uri("https://androidx.dev/snapshots/builds/17121205/artifacts/repository")
+        }
     }
 }
 

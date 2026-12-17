@@ -22,12 +22,30 @@ import com.example.appfunctions.agent.data.ServiceTier
 /** Interface for LLM providers to generate responses. */
 interface LlmProvider {
     /**
-     * Retrieves the list of available models from this LLM provider.
+     * The name of the model new threads use while [getAvailableModels] lists it, or null for no
+     * preference. See [resolveDefaultModel].
+     */
+    val defaultModelName: String?
+        get() = null
+
+    /**
+     * Retrieves the list of available models from this LLM provider: the models that can run the
+     * agent's chat with function calling, in display order. The order doesn't determine the default
+     * model, which [resolveDefaultModel] picks.
      *
      * @param apiKey The API key for the LLM provider, or null/blank if not configured.
      * @return The list of available [LlmModel]s supported by this provider.
      */
     suspend fun getAvailableModels(apiKey: String?): List<LlmModel> = emptyList()
+
+    /**
+     * Whether [modelName] supports the provider's built-in tool search: [generateResponse] declares
+     * the [ToolSearch.tool] as the model's way to load functions, and the functions that tool loads
+     * ([ToolOutput.loadedTools]) stay callable for the rest of the conversation. A provider may only
+     * find out from the model's response that it can't; it then declares the
+     * [ToolSearch.loadableTools] in full and returns false for the model from then on.
+     */
+    fun supportsToolSearch(modelName: String): Boolean = false
 
     /**
      * Generates a response from the LLM.
@@ -39,6 +57,8 @@ interface LlmProvider {
      * @param apiKey The API key for the LLM provider.
      * @param modelName The name of the model to use.
      * @param serviceTier The processing tier to request for this call.
+     * @param toolSearch Lets the model load functions on demand when [supportsToolSearch] is true
+     *   for [modelName]. Otherwise its loadable tools are declared in full, like [tools].
      * @return The response from the LLM, including the new interaction ID.
      */
     suspend fun generateResponse(
@@ -48,8 +68,30 @@ interface LlmProvider {
         apiKey: String,
         modelName: String,
         serviceTier: ServiceTier = ServiceTier.STANDARD,
+        toolSearch: ToolSearch? = null,
     ): LlmResponse
 }
+
+/**
+ * A tool the model calls to load functions on demand, instead of seeing all of them up front.
+ *
+ * @property tool The tool the model calls to load functions. Its results carry the functions it
+ *   loaded in [ToolOutput.loadedTools].
+ * @property loadableTools Every function [tool] can load: calls to them resolve in this and later
+ *   requests, without declaring them.
+ */
+data class ToolSearch(
+    val tool: AppFunctionMetadata,
+    val loadableTools: List<AppFunctionMetadata>,
+)
+
+/**
+ * Returns the model for new threads among [availableModels], the models this provider's
+ * [LlmProvider.getAvailableModels] returned: the model named [LlmProvider.defaultModelName]
+ * if it is listed, otherwise the first available model, or null if there are none.
+ */
+fun LlmProvider.resolveDefaultModel(availableModels: List<LlmModel>): LlmModel? =
+    availableModels.find { it.modelName == defaultModelName } ?: availableModels.firstOrNull()
 
 /** Represents the input to the LLM, which can be a user message or a response from a tool. */
 sealed class LlmInput {
@@ -60,9 +102,34 @@ sealed class LlmInput {
     data class ToolResponse(val outputs: List<ToolOutput>) : LlmInput()
 }
 
-/** Represents the result of a tool execution to be sent back to the LLM. */
+/**
+ * Represents the result of a tool execution to be sent back to the LLM.
+ *
+ * @property images Images the tool returned, for the model to see together with [result].
+ * @property loadedTools Functions a [ToolSearch.tool] call loaded, for the model to call from now
+ *   on.
+ */
 data class ToolOutput(
     val functionId: String,
     val callId: String,
     val result: String,
+    val images: List<ToolOutputImage> = emptyList(),
+    val loadedTools: List<AppFunctionMetadata> = emptyList(),
 )
+
+/**
+ * An image returned by a tool.
+ *
+ * @property mimeType The MIME type of [data], e.g. `image/png`.
+ * @property data The encoded image.
+ */
+class ToolOutputImage(
+    val mimeType: String,
+    val data: ByteArray,
+) {
+    override fun equals(other: Any?): Boolean = other is ToolOutputImage && mimeType == other.mimeType && data.contentEquals(other.data)
+
+    override fun hashCode(): Int = 31 * mimeType.hashCode() + data.contentHashCode()
+
+    override fun toString(): String = "ToolOutputImage(mimeType=$mimeType, size=${data.size})"
+}

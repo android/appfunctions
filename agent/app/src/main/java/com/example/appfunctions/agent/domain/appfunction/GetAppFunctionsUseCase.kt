@@ -42,6 +42,10 @@ import kotlin.time.Duration.Companion.milliseconds
  *   the internal tools are returned together with the tool discovery tools
  *   ([AgentInternalTools.EXPAND_TOOL_DESCRIPTION], [AgentInternalTools.EXPAND_FUNCTION_DECLARATIONS])
  *   built for the matching apps, so the model can load app functions on demand.
+ * @property toolSearch If true (and [progressiveToolDisclosure] is false), the app functions and
+ *   internal tools are returned together with the tool search tool ([AgentInternalTools.EXPAND_APP])
+ *   built for the matching apps, so the model can load app functions on demand with the LLM
+ *   provider's tool search.
  */
 data class GetAppFunctionsParams(
     val targetPackageNames: Set<String>? = null,
@@ -49,6 +53,7 @@ data class GetAppFunctionsParams(
     val isConnected: Boolean? = null,
     val includeInternalTools: Boolean = true,
     val progressiveToolDisclosure: Boolean = false,
+    val toolSearch: Boolean = false,
 )
 
 /** Use case to observe available AppFunctions grouped by package metadata with optional filters. */
@@ -86,7 +91,13 @@ class GetAppFunctionsUseCase
                             )
                         (internalFunctions + discoveryTools).groupBy(AppFunctionMetadata::packageMetadata)
                     } else {
-                        (external + internalFunctions).groupBy(AppFunctionMetadata::packageMetadata)
+                        val toolSearchTool =
+                            if (params.toolSearch) {
+                                agentInternalTools.buildToolSearchTool(external.groupBy(AppFunctionMetadata::packageMetadata))
+                            } else {
+                                null
+                            }
+                        (external + internalFunctions + listOfNotNull(toolSearchTool)).groupBy(AppFunctionMetadata::packageMetadata)
                     }
                 }
         }

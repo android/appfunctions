@@ -19,7 +19,9 @@ import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.db.entities.MessageEntity
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 import com.example.appfunctions.agent.domain.AgentStatus
+import com.example.appfunctions.agent.domain.LiveAgentStatus
 import com.example.appfunctions.agent.domain.appfunction.AppInfo
+import com.example.appfunctions.agent.ui.a2ui.MessageA2ui
 
 /** Represents the UI state for the Agent Demo screen. */
 sealed class AgentUiState {
@@ -27,13 +29,59 @@ sealed class AgentUiState {
 
     data class Loaded(
         val currentThread: ThreadEntity? = null,
+        val isCurrentThreadLive: Boolean = false,
         val messages: List<MessageEntity> = emptyList(),
         val status: AgentStatus = AgentStatus.Idle,
+        val liveStatus: LiveAgentStatus? = null,
+        val isAnotherThreadLiveBusy: Boolean = false,
+        val liveSetupPrompt: LiveSetupPrompt? = null,
         val threads: List<ThreadEntity> = emptyList(),
         val activePendingActionIds: Set<String> = emptySet(),
         val installedApps: List<AppInfo> = emptyList(),
         val availableModels: List<LlmModel> = emptyList(),
-    ) : AgentUiState()
+        /** The model for new threads among [availableModels], as its provider resolves it. */
+        val defaultModel: LlmModel? = null,
+        /** What the A2UI attachments of [messages] show, by message ID. */
+        val a2uiByMessageId: Map<String, MessageA2ui> = emptyMap(),
+        /**
+         * The name of an event that the user triggered in an A2UI surface, which the agent doesn't
+         * handle yet, to tell them about until [AgentUiEvent.OnUnsupportedA2uiEventShown].
+         */
+        val unsupportedA2uiEvent: String? = null,
+    ) : AgentUiState() {
+        /**
+         * The model for a new thread: the current thread's model while [availableModels] offers it,
+         * otherwise [defaultModel]. While no models are loaded, new threads keep the current
+         * thread's model. A Live thread's model is never copied.
+         */
+        val newThreadModel: LlmModel?
+            get() =
+                currentThread
+                    ?.llmModel
+                    ?.takeUnless { isCurrentThreadLive }
+                    ?.takeIf { availableModels.isEmpty() || it in availableModels }
+                    ?: defaultModel
+    }
+}
+
+/** Setup prompt or launch request emitted when starting a Live voice session. */
+sealed class LiveSetupPrompt {
+    data class RequestAudioPermission(val targetPackageName: String? = null) : LiveSetupPrompt()
+
+    data class SelectDigitalAssistant(val targetPackageName: String? = null) : LiveSetupPrompt()
+
+    data class LaunchAssistSession(
+        val threadId: String,
+        val targetPackageName: String? = null,
+    ) : LiveSetupPrompt()
+
+    data object AudioPermissionDenied : LiveSetupPrompt()
+
+    data object AssistantNotSelected : LiveSetupPrompt()
+
+    data object AssistantSettingsUnavailable : LiveSetupPrompt()
+
+    data object AssistLaunchFailed : LiveSetupPrompt()
 }
 
 /** Represents UI events for the Agent Demo screen. */
@@ -50,4 +98,19 @@ sealed class AgentUiEvent {
     data class OnThreadSelected(val threadId: String) : AgentUiEvent()
 
     data class OnConfirmAction(val pendingIntentId: String) : AgentUiEvent()
+
+    data class OnStartLiveSession(val targetPackageName: String? = null) : AgentUiEvent()
+
+    data class OnLiveSessionLaunchResult(val isLaunched: Boolean) : AgentUiEvent()
+
+    data class OnAudioPermissionResult(val isGranted: Boolean) : AgentUiEvent()
+
+    data object OnAssistantSettingsReturned : AgentUiEvent()
+
+    data object OnAssistantSettingsUnavailable : AgentUiEvent()
+
+    data object OnDismissLiveSetupPrompt : AgentUiEvent()
+
+    /** The user was told that the agent doesn't handle [AgentUiState.Loaded.unsupportedA2uiEvent]. */
+    data object OnUnsupportedA2uiEventShown : AgentUiEvent()
 }

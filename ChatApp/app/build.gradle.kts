@@ -22,7 +22,9 @@ plugins {
 
 android {
     namespace = "com.example.chatapp"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "com.example.chatapp"
@@ -53,10 +55,10 @@ android {
     testOptions {
         managedDevices {
             localDevices {
-                create("pixel7Api35") {
+                create("pixel7Api37") {
                     device = "Pixel 7"
-                    apiLevel = 35
-                    systemImageSource = "aosp-atd"
+                    apiLevel = 37
+                    systemImageSource = "google_apis"
                 }
             }
         }
