@@ -78,7 +78,7 @@ class AppFunctionInstrumentationTest {
                     ChatAppFunctionService.FUNCTION_ID_SEND_MESSAGE,
                     AppFunctionData.Builder(
                         sendMessageFunctionMetadata.parameters,
-                        sendMessageFunctionMetadata.components,
+                        sendMessageFunctionMetadata.packageMetadata.components,
                     )
                         .setString("endpointValue", testRecipient.id)
                         .setString("messageBody", "Hello!")
@@ -114,7 +114,7 @@ class AppFunctionInstrumentationTest {
                     ChatAppFunctionService.FUNCTION_ID_SEND_MESSAGE,
                     AppFunctionData.Builder(
                         sendMessageFunctionMetadata.parameters,
-                        sendMessageFunctionMetadata.components,
+                        sendMessageFunctionMetadata.packageMetadata.components,
                     )
                         .setString("endpointValue", testRecipient.id)
                         .setString("messageBody", "")
@@ -143,7 +143,7 @@ class AppFunctionInstrumentationTest {
                     ChatAppFunctionService.FUNCTION_ID_SEARCH_CONTACTS,
                     AppFunctionData.Builder(
                         getRecipientsFunctionMetadata.parameters,
-                        getRecipientsFunctionMetadata.components,
+                        getRecipientsFunctionMetadata.packageMetadata.components,
                     )
                         .setString("query", "Alice")
                         .setString("contactType", "INDIVIDUAL")

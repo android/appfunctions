@@ -154,7 +154,7 @@ class ExecuteAppFunctionUseCase
                                     PROPERTY_RETURN_VALUE,
                                     data,
                                     valueType,
-                                    function.components,
+                                    function.packageMetadata.components,
                                 )
                             ExecuteAppFunctionResult.Data(data, jsonString)
                         }

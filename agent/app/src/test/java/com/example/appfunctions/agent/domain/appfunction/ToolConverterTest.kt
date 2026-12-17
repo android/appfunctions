@@ -16,8 +16,10 @@
 package com.example.appfunctions.agent.domain.appfunction
 
 import android.util.Log
+import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.metadata.AppFunctionComponentsMetadata
 import androidx.appfunctions.metadata.AppFunctionMetadata
+import androidx.appfunctions.metadata.AppFunctionPackageMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
 import io.mockk.every
@@ -125,9 +127,7 @@ class ToolConverterTest {
         id: String,
     ): AppFunctionMetadata =
         AppFunctionMetadata(
-            id = id,
-            packageName = packageName,
-            isEnabled = true,
+            name = AppFunctionName(packageName = packageName, functionIdentifier = id),
             schema = null,
             parameters = emptyList(),
             response =
@@ -135,7 +135,8 @@ class ToolConverterTest {
                     valueType = AppFunctionStringTypeMetadata(isNullable = false),
                     description = "",
                 ),
-            components = AppFunctionComponentsMetadata(emptyMap()),
+            packageMetadata =
+                AppFunctionPackageMetadata(packageName = packageName, components = AppFunctionComponentsMetadata(emptyMap())),
             description = "Test tool",
             deprecation = null,
         )
