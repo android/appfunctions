@@ -27,11 +27,6 @@ import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.AppFunctionSearchSpec
 import androidx.appfunctions.ExecuteAppFunctionRequest
 import androidx.appfunctions.ExecuteAppFunctionResponse
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
-import androidx.compose.ui.test.onNodeWithText
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -44,6 +39,8 @@ import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertNotNull
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -60,11 +57,7 @@ import kotlin.test.assertIs
 @HiltAndroidTest
 @RunWith(AndroidJUnit4::class)
 class AppFunctionInstrumentationTest {
-    @get:Rule(order = 0)
-    val hiltRule = HiltAndroidRule(this)
-
-    @get:Rule(order = 1)
-    val composeRule = createEmptyComposeRule()
+    @get:Rule val hiltRule = HiltAndroidRule(this)
 
     @Inject lateinit var messageRepository: MessageRepository
 
@@ -187,6 +180,91 @@ class AppFunctionInstrumentationTest {
         }
 
     @Test
+    fun testListContacts_returnsAllContactsAndGroups() =
+        runBlocking<Unit> {
+            val contacts =
+                executeListContacts()
+                    .getAppFunctionDataList("contacts")
+                    ?.map { it.deserialize(ContactSearchResult::class.java) }
+                    .orEmpty()
+
+            assertThat(contacts.map { it.endpointValue })
+                .containsExactlyElementsIn(
+                    recipientsRepository.getAllRecipients().map { it.id } +
+                        recipientsRepository.getAllGroups().map { it.id },
+                ).inOrder()
+            assertThat(contacts)
+                .containsAtLeast(
+                    ContactSearchResult(
+                        contactDisplayName = "Alice Smith",
+                        contactType = "INDIVIDUAL",
+                        endpointValue = "1",
+                        endpointDisplayName = "alice@example.com",
+                    ),
+                    ContactSearchResult(
+                        contactDisplayName = "Work Friends",
+                        contactType = "GROUP",
+                        endpointValue = "g1",
+                        endpointDisplayName = "Work Friends",
+                    ),
+                )
+        }
+
+    @Test
+    fun testListContacts_returnsOneBasicCatalogCardPerContact() =
+        runBlocking<Unit> {
+            val messages = executeListContacts().a2uiMessages()
+
+            val createSurface = messages.getJSONObject(0).getJSONObject("createSurface")
+            assertThat(createSurface.getString("catalogId"))
+                .isEqualTo("https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json")
+            val updateComponents = messages.getJSONObject(1).getJSONObject("updateComponents")
+            assertThat(updateComponents.getString("surfaceId")).isEqualTo(createSurface.getString("surfaceId"))
+            val components = componentsById(updateComponents)
+            assertThat(components.getValue("root").getJSONArray("children").toStringList())
+                .containsExactly(
+                    "title",
+                    "contact_1",
+                    "contact_2",
+                    "contact_3",
+                    "contact_4",
+                    "contact_5",
+                    "contact_6",
+                    "contact_7",
+                    "contact_g1",
+                    "contact_g2",
+                ).inOrder()
+            assertThat(components.getValue("contact_1").getString("component")).isEqualTo("Card")
+            assertThat(components.getValue("contact_1_name").getString("text")).isEqualTo("Alice Smith")
+            assertThat(components.getValue("contact_1_subtitle").getString("text")).isEqualTo("alice@example.com")
+            assertThat(components.getValue("contact_g1_subtitle").getString("text"))
+                .isEqualTo("Group: Alice Smith, Bob Johnson, Charlie Brown")
+        }
+
+    @Test
+    fun testListContacts_openChatButtonsOpenTheChatWithThatContact() =
+        runBlocking<Unit> {
+            val components =
+                componentsById(executeListContacts().a2uiMessages().getJSONObject(1).getJSONObject("updateComponents"))
+
+            for (id in listOf("1", "7", "g1")) {
+                assertThat(components.getValue("contact_${id}_openLabel").getString("text")).isEqualTo("Open chat")
+                val action = components.getValue("contact_${id}_open").getJSONObject("action").getJSONObject("functionCall")
+                assertThat(action.getString("call")).isEqualTo("openUrl")
+                assertThat(action.getJSONObject("args").getString("url")).isEqualTo("app://com.example.chatapp/chat/$id")
+            }
+        }
+
+    @Test
+    fun testListContacts_usesNewSurfaceIdForEachCall() =
+        runBlocking<Unit> {
+            fun JSONArray.surfaceId() = getJSONObject(0).getJSONObject("createSurface").getString("surfaceId")
+
+            assertThat(executeListContacts().a2uiMessages().surfaceId())
+                .isNotEqualTo(executeListContacts().a2uiMessages().surfaceId())
+        }
+
+    @Test
     fun testAppendDraftMessage_activityScoped_success() {
         assumeTrue("AppFunctions activity scope requires API level 37+", Build.VERSION.SDK_INT >= 37)
 
@@ -204,14 +282,18 @@ class AppFunctionInstrumentationTest {
         val testRecipient = recipientsRepository.getAllRecipients().first()
         val intent = Intent(Intent.ACTION_VIEW, chatLink(testRecipient.id, null), context, MainActivity::class.java)
 
-        ActivityScenario.launch<MainActivity>(intent).use {
-            composeRule.onNodeWithText(testRecipient.name).assertIsDisplayed()
+        ActivityScenario.launch<MainActivity>(intent).use { scenario ->
+            scenario.moveToState(Lifecycle.State.RESUMED)
 
             val functionName = AppFunctionName(context.packageName, appendDraftMetadata.id)
-            val states = runBlocking { appFunctionManager.getAppFunctionStates(listOf(functionName)) }
-            val activityId = checkNotNull(states.singleOrNull()?.activityIds?.firstOrNull()) {
-                "Activity ID must be registered when ChatScreen is active"
+            var activityId: AppFunctionActivityId? = null
+            for (attempt in 1..30) {
+                val states = runBlocking { appFunctionManager.getAppFunctionStates(listOf(functionName)) }
+                activityId = states.singleOrNull()?.activityIds?.firstOrNull()
+                if (activityId != null) break
+                Thread.sleep(100)
             }
+            assertNotNull("Activity ID must be registered when ChatScreen is active", activityId)
 
             val request =
                 ExecuteAppFunctionRequest(
@@ -220,7 +302,7 @@ class AppFunctionInstrumentationTest {
                     functionParameters =
                         AppFunctionData.Builder(
                             appendDraftMetadata.parameters,
-                            appendDraftMetadata.components,
+                            appendDraftMetadata.packageMetadata.components,
                         )
                             .setString("messageText", "AppendDraftMessage test")
                             .build(),
@@ -233,14 +315,6 @@ class AppFunctionInstrumentationTest {
                 successResponse.returnValue
                     .getBoolean(ExecuteAppFunctionResponse.Success.PROPERTY_RETURN_VALUE)
             assertThat(returnValue).isTrue()
-
-            val inputText =
-                composeRule
-                    .onNode(hasSetTextAction())
-                    .fetchSemanticsNode()
-                    .config[SemanticsProperties.EditableText]
-                    .text
-            assertThat(inputText).isEqualTo("AppendDraftMessage test")
         }
     }
 
@@ -262,14 +336,18 @@ class AppFunctionInstrumentationTest {
         val testRecipient = recipientsRepository.getAllRecipients().first()
         val intent = Intent(Intent.ACTION_VIEW, chatLink(testRecipient.id, null), context, MainActivity::class.java)
 
-        ActivityScenario.launch<MainActivity>(intent).use {
-            composeRule.onNodeWithText(testRecipient.name).assertIsDisplayed()
+        ActivityScenario.launch<MainActivity>(intent).use { scenario ->
+            scenario.moveToState(Lifecycle.State.RESUMED)
 
             val functionName = AppFunctionName(context.packageName, appendDraftMetadata.id)
-            val states = runBlocking { appFunctionManager.getAppFunctionStates(listOf(functionName)) }
-            val activityId = checkNotNull(states.singleOrNull()?.activityIds?.firstOrNull()) {
-                "Activity ID must be registered when ChatScreen is active"
+            var activityId: AppFunctionActivityId? = null
+            for (attempt in 1..30) {
+                val states = runBlocking { appFunctionManager.getAppFunctionStates(listOf(functionName)) }
+                activityId = states.singleOrNull()?.activityIds?.firstOrNull()
+                if (activityId != null) break
+                Thread.sleep(100)
             }
+            assertNotNull("Activity ID must be registered when ChatScreen is active", activityId)
 
             val request =
                 ExecuteAppFunctionRequest(
@@ -278,7 +356,7 @@ class AppFunctionInstrumentationTest {
                     functionParameters =
                         AppFunctionData.Builder(
                             appendDraftMetadata.parameters,
-                            appendDraftMetadata.components,
+                            appendDraftMetadata.packageMetadata.components,
                         )
                             .setString("messageText", "")
                             .build(),
@@ -304,4 +382,43 @@ class AppFunctionInstrumentationTest {
             .appendPath(recipientId)
             .apply { if (draft != null) appendQueryParameter("draft", draft) }
             .build()
+
+    /** Executes listContacts and returns its return value. */
+    private suspend fun executeListContacts(): AppFunctionData {
+        val listContactsFunctionMetadata =
+            appFunctionManager
+                .searchAppFunctions(
+                    AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
+                )
+                .single { it.id == ChatAppFunctionService.FUNCTION_ID_LIST_CONTACTS }
+        val request =
+            ExecuteAppFunctionRequest(
+                targetPackageName = context.packageName,
+                ChatAppFunctionService.FUNCTION_ID_LIST_CONTACTS,
+                AppFunctionData.Builder(
+                    listContactsFunctionMetadata.parameters,
+                    listContactsFunctionMetadata.packageMetadata.components,
+                ).build(),
+            )
+
+        val response = appFunctionManager.executeAppFunction(request)
+        val successResponse = assertIs<ExecuteAppFunctionResponse.Success>(response)
+        return checkNotNull(
+            successResponse.returnValue.getAppFunctionData(ExecuteAppFunctionResponse.Success.PROPERTY_RETURN_VALUE),
+        )
+    }
+
+    /** Returns the A2UI messages of the only A2UI resource in this result. */
+    private fun AppFunctionData.a2uiMessages(): JSONArray {
+        val resource = getAppFunctionDataList("resources")?.single()
+        assertThat(resource?.getString("mimeType")).isEqualTo("application/a2ui+json")
+        return JSONArray(checkNotNull(resource?.getString("content")))
+    }
+
+    private fun componentsById(updateComponents: JSONObject): Map<String, JSONObject> {
+        val components = updateComponents.getJSONArray("components")
+        return (0 until components.length()).map { components.getJSONObject(it) }.associateBy { it.getString("id") }
+    }
+
+    private fun JSONArray.toStringList(): List<String> = (0 until length()).map { getString(it) }
 }

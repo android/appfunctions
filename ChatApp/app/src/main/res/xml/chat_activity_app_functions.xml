@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<appfunctions>
+    <appfunction>
+        <id>com.example.chatapp.appfunctions.AppendDraftMessageSignature#appendDraftMessage</id>
+        <scope>activity</scope>
+        <description>Appends or prefills text content into the currently active chat input bar.</description>
+        <isEnabledByDefault>true</isEnabledByDefault>
+        <parameters>
+            <dataTypeMetadata>
+                <id>unused</id>
+                <isNullable>false</isNullable>
+                <type>8</type>
+            </dataTypeMetadata>
+            <id>unused</id>
+            <isRequired>true</isRequired>
+            <name>messageText</name>
+            <description>The text content to prefill or append into the active chat input bar. If text is already present, messageText is appended with a space; otherwise it sets the draft. Cannot be blank.</description>
+        </parameters>
+        <response>
+            <id>unused</id>
+            <valueType>
+                <id>unused</id>
+                <isNullable>false</isNullable>
+                <type>1</type>
+            </valueType>
+            <description>True if the message text was successfully appended to the active chat input bar.</description>
+        </response>
+        <functionId>com.example.chatapp.appfunctions.AppendDraftMessageSignature#appendDraftMessage</functionId>
+    </appfunction>
+</appfunctions>
