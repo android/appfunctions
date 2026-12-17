@@ -310,7 +310,8 @@ class AgentOrchestratorTest {
 
             val tool1 = createMockTool("com.example.calendar", "create_event")
             every { tool1.parameters } returns emptyList()
-            every { tool1.components } returns mockk(relaxed = true)
+            every { tool1.packageMetadata } returns
+                AppFunctionPackageMetadata("com.example.calendar", mockk(relaxed = true))
             mockAppFunctions(listOf(tool1))
 
             setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider)
@@ -1427,7 +1428,6 @@ class AgentOrchestratorTest {
         every { tool.id } returns id
         every { tool.name } returns AppFunctionName(packageName, id)
         every { tool.parameters } returns emptyList()
-        every { tool.components } returns components
         every { tool.packageMetadata } returns pkgMetadata
         return tool
     }
@@ -1450,11 +1450,11 @@ class AgentOrchestratorTest {
         val uriGrant =
             AppFunctionData.serialize(
                 uriGrantType,
-                tool.components,
+                tool.packageMetadata.components,
                 AppFunctionUriGrant(uri.toUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION),
                 AppFunctionUriGrant::class.java,
             )
-        return AppFunctionData.Builder(tool.response, tool.components)
+        return AppFunctionData.Builder(tool.response, tool.packageMetadata.components)
             .setAppFunctionData(PROPERTY_RETURN_VALUE, uriGrant)
             .build()
     }

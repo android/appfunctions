@@ -16,8 +16,10 @@
 package com.example.appfunctions.agent.data
 
 import android.util.Log
+import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.metadata.AppFunctionComponentsMetadata
 import androidx.appfunctions.metadata.AppFunctionMetadata
+import androidx.appfunctions.metadata.AppFunctionPackageMetadata
 import androidx.appfunctions.metadata.AppFunctionParameterMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
@@ -541,9 +543,7 @@ class GeminiProviderImplTest {
             val tools =
                 listOf("addNote", "updateNoteSettings", "getNoteFieldDescriptions").map { function ->
                     AppFunctionMetadata(
-                        id = "$notesService#$function",
-                        packageName = "com.example.app",
-                        isEnabled = true,
+                        name = AppFunctionName(packageName = "com.example.app", functionIdentifier = "$notesService#$function"),
                         schema = null,
                         parameters = emptyList(),
                         response =
@@ -551,7 +551,11 @@ class GeminiProviderImplTest {
                                 valueType = AppFunctionStringTypeMetadata(isNullable = false),
                                 description = "",
                             ),
-                        components = AppFunctionComponentsMetadata(emptyMap()),
+                        packageMetadata =
+                            AppFunctionPackageMetadata(
+                                packageName = "com.example.app",
+                                components = AppFunctionComponentsMetadata(emptyMap()),
+                            ),
                         description = "",
                         deprecation = null,
                     )
@@ -766,9 +770,7 @@ class GeminiProviderImplTest {
 
             val tool =
                 AppFunctionMetadata(
-                    id = "my_function",
-                    packageName = "com.example",
-                    isEnabled = true,
+                    name = AppFunctionName(packageName = "com.example", functionIdentifier = "my_function"),
                     schema = null,
                     parameters = emptyList(),
                     response =
@@ -776,7 +778,8 @@ class GeminiProviderImplTest {
                             valueType = AppFunctionStringTypeMetadata(isNullable = false),
                             description = "",
                         ),
-                    components = AppFunctionComponentsMetadata(emptyMap()),
+                    packageMetadata =
+                        AppFunctionPackageMetadata(packageName = "com.example", components = AppFunctionComponentsMetadata(emptyMap())),
                     description = "",
                     deprecation = null,
                 )
@@ -1137,9 +1140,7 @@ class GeminiProviderImplTest {
             val loggedMessages = captureDebugLogs()
             val tool =
                 AppFunctionMetadata(
-                    id = "createNote",
-                    packageName = "com.example.notes",
-                    isEnabled = true,
+                    name = AppFunctionName(packageName = "com.example.notes", functionIdentifier = "createNote"),
                     schema = null,
                     parameters =
                         listOf(
@@ -1155,7 +1156,11 @@ class GeminiProviderImplTest {
                             valueType = AppFunctionStringTypeMetadata(isNullable = false),
                             description = "",
                         ),
-                    components = AppFunctionComponentsMetadata(emptyMap()),
+                    packageMetadata =
+                        AppFunctionPackageMetadata(
+                            packageName = "com.example.notes",
+                            components = AppFunctionComponentsMetadata(emptyMap()),
+                        ),
                     description = "Creates a note",
                     deprecation = null,
                 )
