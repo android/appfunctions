@@ -18,19 +18,27 @@ package com.example.chatapp.appfunctions
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
+import android.os.PersistableBundle
 import androidx.annotation.RequiresApi
 import androidx.appfunctions.AppFunctionAppUnknownException
+import androidx.appfunctions.AppFunctionCancelledException
 import androidx.appfunctions.AppFunctionDeclaration
+import androidx.appfunctions.AppFunctionDeniedException
 import androidx.appfunctions.AppFunctionElementNotFoundException
+import androidx.appfunctions.AppFunctionElicitationRequest
+import androidx.appfunctions.AppFunctionElicitationResponse
+import androidx.appfunctions.AppFunctionInputRequiredException
 import androidx.appfunctions.AppFunctionInvalidArgumentException
 import androidx.appfunctions.AppFunctionService
 import androidx.appfunctions.AppFunctionServiceEntryPoint
 import androidx.appfunctions.AppFunctionStringValueConstraint
 import androidx.appfunctions.AppFunctionTextResource
+import androidx.appfunctions.ExecuteAppFunctionRequest
 import androidx.appfunctions.ExperimentalAppFunctionsApi
 import com.example.chatapp.data.CallManager
 import com.example.chatapp.data.DisplayMessage
 import com.example.chatapp.data.MessageRepository
+import com.example.chatapp.data.PendingConfirmationRepository
 import com.example.chatapp.data.RecipientsRepository
 import com.example.chatapp.data.WallpaperRepository
 import dagger.hilt.android.AndroidEntryPoint
@@ -57,6 +65,8 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
     @Inject lateinit var callManager: CallManager
 
     @Inject lateinit var wallpaperRepository: WallpaperRepository
+
+    @Inject lateinit var pendingConfirmationRepository: PendingConfirmationRepository
 
     /**
      * Search for message recipients or chat groups by name or email.
@@ -275,6 +285,114 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
     }
 
     /**
+     * Permanently clear messages from a conversation with a contact or group.
+     * Required workflow: Call "searchContacts" first to obtain a valid endpointValue.
+     *
+     * @param endpointValue The unique identifier for the recipient or group obtained from searchContacts.
+     * @param scope Which messages to clear: "ALL" or "MEDIA_ONLY". Defaults to "ALL".
+     * @return A summary of how many messages were cleared.
+     * @throws AppFunctionElementNotFoundException If no contact or group matches endpointValue. If thrown, call "searchContacts" to find the correct ID.
+     * @throws AppFunctionInvalidArgumentException If scope is not "ALL" or "MEDIA_ONLY".
+     */
+    @OptIn(ExperimentalAppFunctionsApi::class)
+    @AppFunctionDeclaration(isDescribedByKDoc = true)
+    suspend fun clearChatHistory(
+        request: ExecuteAppFunctionRequest,
+        endpointValue: String,
+        @AppFunctionStringValueConstraint(enumValues = [SCOPE_ALL, SCOPE_MEDIA_ONLY])
+        scope: String? = null,
+    ): String {
+        val displayName =
+            recipientsRepository.getRecipientById(endpointValue)?.name
+                ?: recipientsRepository.getGroupById(endpointValue)?.name
+                ?: throw AppFunctionElementNotFoundException(
+                    "No contact or group found for endpointValue: $endpointValue",
+                )
+
+        val resolvedScope = scope ?: SCOPE_ALL
+        if (resolvedScope != SCOPE_ALL && resolvedScope != SCOPE_MEDIA_ONLY) {
+            throw AppFunctionInvalidArgumentException(
+                "Invalid scope: $resolvedScope. Must be $SCOPE_ALL or $SCOPE_MEDIA_ONLY.",
+            )
+        }
+
+        val requestId = request.requestState?.getString(STATE_KEY_REQUEST_ID)
+        if (requestId != null) {
+            val actionResponse = request.inputResponses[ELICITATION_KEY_CONFIRM_CLEAR]
+            if (actionResponse !is AppFunctionElicitationResponse.ActionFinished) {
+                throw AppFunctionDeniedException("Confirmation action was not completed.")
+            }
+
+            // Atomically consume the single-use record to prevent replay while TTL is still valid.
+            val record = pendingConfirmationRepository.consume(requestId)
+            return when (record?.status) {
+                PendingConfirmationRepository.Status.APPROVED -> {
+                    val deletedCount =
+                        messageRepository.clearMessages(
+                            recipientId = endpointValue,
+                            mediaOnly = resolvedScope == SCOPE_MEDIA_ONLY,
+                        )
+                    "Cleared $deletedCount message(s) from $displayName."
+                }
+                PendingConfirmationRepository.Status.REJECTED -> {
+                    throw AppFunctionCancelledException("User cancelled clearing chat history.")
+                }
+                PendingConfirmationRepository.Status.PENDING,
+                null,
+                -> {
+                    throw AppFunctionDeniedException(
+                        "Deletion was not approved in ChatApp or confirmation was already used.",
+                    )
+                }
+            }
+        }
+
+        val existingMessages = messageRepository.getMessages(endpointValue).first()
+        val matchingCount =
+            if (resolvedScope == SCOPE_MEDIA_ONLY) {
+                existingMessages.count { it.images.isNotEmpty() }
+            } else {
+                existingMessages.size
+            }
+        val scopeLabel = if (resolvedScope == SCOPE_MEDIA_ONLY) "media " else ""
+        val newRequestId =
+            pendingConfirmationRepository.create(
+                title = "Clear chat history?",
+                message = "Permanently delete $matchingCount ${scopeLabel}message(s) with $displayName?",
+            )
+
+        val confirmIntent =
+            Intent()
+                .setClassName(this, "com.example.chatapp.ConfirmActionActivity")
+                .putExtra(EXTRA_REQUEST_ID, newRequestId)
+        val pendingIntent =
+            PendingIntent.getActivity(
+                this,
+                newRequestId.hashCode(),
+                confirmIntent,
+                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+        val actionState =
+            PersistableBundle().apply {
+                putString(STATE_KEY_REQUEST_ID, newRequestId)
+            }
+
+        throw AppFunctionInputRequiredException(
+            inputRequests =
+                mapOf(
+                    ELICITATION_KEY_CONFIRM_CLEAR to
+                        AppFunctionElicitationRequest.PendingAction(
+                            displayMessage = "Confirm clearing $matchingCount ${scopeLabel}message(s) with $displayName in ChatApp",
+                            pendingIntent = pendingIntent,
+                        ),
+                ),
+            errorMessage = "User confirmation in ChatApp is required before clearing chat history.",
+            requestState = actionState,
+        )
+    }
+
+    /**
      * Initiate a voice call with an individual contact or group.
      *
      * @param endpointValue The unique identifier for the recipient or group obtained from searchContacts.
@@ -436,5 +554,13 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
                 FUNCTION_ID_DELETE_MESSAGE,
                 FUNCTION_ID_SEARCH_MESSAGES,
             )
+
+        const val ELICITATION_KEY_CONFIRM_CLEAR = "confirm_clear"
+
+        const val SCOPE_ALL = "ALL"
+        const val SCOPE_MEDIA_ONLY = "MEDIA_ONLY"
+
+        private const val STATE_KEY_REQUEST_ID = "request_id"
+        private const val EXTRA_REQUEST_ID = "request_id"
     }
 }

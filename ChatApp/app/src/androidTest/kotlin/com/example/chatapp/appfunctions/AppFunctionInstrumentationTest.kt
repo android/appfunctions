@@ -17,17 +17,24 @@ package com.example.chatapp.appfunctions
 
 import android.content.Context
 import android.os.UserManager
+import androidx.appfunctions.AppFunctionCancelledException
 import androidx.appfunctions.AppFunctionData
+import androidx.appfunctions.AppFunctionDeniedException
+import androidx.appfunctions.AppFunctionElicitationRequest
+import androidx.appfunctions.AppFunctionElicitationResponse
+import androidx.appfunctions.AppFunctionInputRequiredException
 import androidx.appfunctions.AppFunctionInvalidArgumentException
 import androidx.appfunctions.AppFunctionManager
 import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.AppFunctionSearchSpec
 import androidx.appfunctions.ExecuteAppFunctionRequest
 import androidx.appfunctions.ExecuteAppFunctionResponse
+import androidx.appfunctions.ExperimentalAppFunctionsApi
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.chatapp.data.DisplayMessage
 import com.example.chatapp.data.MessageRepository
+import com.example.chatapp.data.PendingConfirmationRepository
 import com.example.chatapp.data.RecipientsRepository
 import com.google.common.truth.Truth.assertThat
 import dagger.hilt.android.testing.HiltAndroidRule
@@ -59,6 +66,8 @@ class AppFunctionInstrumentationTest {
     @Inject lateinit var messageRepository: MessageRepository
 
     @Inject lateinit var recipientsRepository: RecipientsRepository
+
+    @Inject lateinit var pendingConfirmationRepository: PendingConfirmationRepository
 
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val appFunctionManager: AppFunctionManager =
@@ -555,6 +564,143 @@ class AppFunctionInstrumentationTest {
 
     private val functionName: AppFunctionName
         get() = AppFunctionName(context.packageName, FUNCTION_ID)
+
+    @OptIn(ExperimentalAppFunctionsApi::class)
+    @Test
+    fun testClearChatHistory_pendingAction_successAndReplayBlocked() =
+        runBlocking<Unit> {
+            val clearMetadata =
+                appFunctionManager
+                    .searchAppFunctions(
+                        AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
+                    )
+                    .single { it.id == ChatAppFunctionService.FUNCTION_ID_CLEAR_CHAT_HISTORY }
+            val testRecipient = recipientsRepository.getAllRecipients().first()
+            messageRepository.send("Temp message", listOf(testRecipient.id))
+
+            val parameters =
+                AppFunctionData.Builder(
+                    clearMetadata.parameters,
+                    clearMetadata.packageMetadata.components,
+                )
+                    .setString("endpointValue", testRecipient.id)
+                    .build()
+
+            // Round 1: Expect PendingAction elicitation + sealed requestState
+            val round1Error =
+                assertIs<ExecuteAppFunctionResponse.Error>(
+                    appFunctionManager.executeAppFunction(
+                        ExecuteAppFunctionRequest(
+                            targetPackageName = context.packageName,
+                            functionIdentifier = ChatAppFunctionService.FUNCTION_ID_CLEAR_CHAT_HISTORY,
+                            functionParameters = parameters,
+                        ),
+                    ),
+                )
+            val round1Input = assertIs<AppFunctionInputRequiredException>(round1Error.error)
+            val pendingAction =
+                assertIs<AppFunctionElicitationRequest.PendingAction>(
+                    round1Input.inputRequests[BaseChatAppFunctionService.ELICITATION_KEY_CONFIRM_CLEAR],
+                )
+            assertThat(pendingAction.pendingIntent).isNotNull()
+            val actionSealedState = checkNotNull(round1Input.sealedRequestState)
+
+            // Simulate user approving inside ConfirmActionActivity
+            val pendingId = pendingConfirmationRepository.getPendingRequestIds().last()
+            assertThat(pendingConfirmationRepository.resolve(pendingId, approved = true)).isTrue()
+
+            // Round 2: ActionFinished + sealedRequestState
+            val round2Request =
+                ExecuteAppFunctionRequest.Builder(
+                    targetPackageName = context.packageName,
+                    functionIdentifier = ChatAppFunctionService.FUNCTION_ID_CLEAR_CHAT_HISTORY,
+                    functionParameters = parameters,
+                )
+                    .setInputResponses(
+                        mapOf(
+                            BaseChatAppFunctionService.ELICITATION_KEY_CONFIRM_CLEAR to
+                                AppFunctionElicitationResponse.ActionFinished(),
+                        ),
+                    )
+                    .setSealedRequestState(actionSealedState)
+                    .build()
+
+            val round2Response = appFunctionManager.executeAppFunction(round2Request)
+            val success = assertIs<ExecuteAppFunctionResponse.Success>(round2Response)
+            assertThat(
+                success.returnValue.getString(ExecuteAppFunctionResponse.Success.PROPERTY_RETURN_VALUE),
+            )
+                .contains("Cleared")
+            assertThat(messageRepository.getMessages(testRecipient.id).first()).isEmpty()
+
+            // Replaying the exact same Round 2 request with the already-consumed sealedRequestState must fail
+            val replayResponse = appFunctionManager.executeAppFunction(round2Request)
+            val replayError = assertIs<ExecuteAppFunctionResponse.Error>(replayResponse)
+            assertIs<AppFunctionDeniedException>(replayError.error)
+        }
+
+    @OptIn(ExperimentalAppFunctionsApi::class)
+    @Test
+    fun testClearChatHistory_actionRejected_throwsCancelled() =
+        runBlocking<Unit> {
+            val clearMetadata =
+                appFunctionManager
+                    .searchAppFunctions(
+                        AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
+                    )
+                    .single { it.id == ChatAppFunctionService.FUNCTION_ID_CLEAR_CHAT_HISTORY }
+            val testRecipient = recipientsRepository.getAllRecipients()[1]
+            messageRepository.send("Keep me", listOf(testRecipient.id))
+
+            val parameters =
+                AppFunctionData.Builder(
+                    clearMetadata.parameters,
+                    clearMetadata.packageMetadata.components,
+                )
+                    .setString("endpointValue", testRecipient.id)
+                    .setString("scope", BaseChatAppFunctionService.SCOPE_ALL)
+                    .build()
+
+            // Scope provided up front -> skips Form and goes straight to PendingAction
+            val round1Error =
+                assertIs<ExecuteAppFunctionResponse.Error>(
+                    appFunctionManager.executeAppFunction(
+                        ExecuteAppFunctionRequest(
+                            targetPackageName = context.packageName,
+                            functionIdentifier = ChatAppFunctionService.FUNCTION_ID_CLEAR_CHAT_HISTORY,
+                            functionParameters = parameters,
+                        ),
+                    ),
+                )
+            val round1Input = assertIs<AppFunctionInputRequiredException>(round1Error.error)
+            assertIs<AppFunctionElicitationRequest.PendingAction>(
+                round1Input.inputRequests[BaseChatAppFunctionService.ELICITATION_KEY_CONFIRM_CLEAR],
+            )
+
+            // Simulate user cancelling inside ConfirmActionActivity
+            val pendingId = pendingConfirmationRepository.getPendingRequestIds().last()
+            assertThat(pendingConfirmationRepository.resolve(pendingId, approved = false)).isTrue()
+
+            val round2Response =
+                appFunctionManager.executeAppFunction(
+                    ExecuteAppFunctionRequest.Builder(
+                        targetPackageName = context.packageName,
+                        functionIdentifier = ChatAppFunctionService.FUNCTION_ID_CLEAR_CHAT_HISTORY,
+                        functionParameters = parameters,
+                    )
+                        .setInputResponses(
+                            mapOf(
+                                BaseChatAppFunctionService.ELICITATION_KEY_CONFIRM_CLEAR to
+                                    AppFunctionElicitationResponse.ActionFinished(),
+                            ),
+                        )
+                        .setSealedRequestState(checkNotNull(round1Input.sealedRequestState))
+                        .build(),
+                )
+            val round2Error = assertIs<ExecuteAppFunctionResponse.Error>(round2Response)
+            assertIs<AppFunctionCancelledException>(round2Error.error)
+            assertThat(messageRepository.getMessages(testRecipient.id).first()).isNotEmpty()
+        }
 
     private companion object {
         const val FUNCTION_ID = ChatAppFunctionService.FUNCTION_ID_SEARCH_CONTACTS
