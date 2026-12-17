@@ -335,9 +335,7 @@ class GeminiProviderImplTest {
         parameters: List<AppFunctionParameterMetadata> = emptyList(),
     ): AppFunctionMetadata =
         AppFunctionMetadata(
-            id = id,
-            packageName = packageName,
-            isEnabled = true,
+            name = AppFunctionName(packageName = packageName, functionIdentifier = id),
             schema = null,
             parameters = parameters,
             response =
@@ -345,7 +343,11 @@ class GeminiProviderImplTest {
                     valueType = AppFunctionStringTypeMetadata(isNullable = false),
                     description = "",
                 ),
-            components = AppFunctionComponentsMetadata(emptyMap()),
+            packageMetadata =
+                AppFunctionPackageMetadata(
+                    packageName = packageName,
+                    components = AppFunctionComponentsMetadata(emptyMap()),
+                ),
             description = "",
             deprecation = null,
         )
@@ -1175,9 +1177,7 @@ class GeminiProviderImplTest {
         runBlocking {
             val tool =
                 AppFunctionMetadata(
-                    id = "my_function",
-                    packageName = "com.example",
-                    isEnabled = true,
+                    name = AppFunctionName(packageName = "com.example", functionIdentifier = "my_function"),
                     schema = null,
                     parameters = emptyList(),
                     response =
@@ -1185,7 +1185,11 @@ class GeminiProviderImplTest {
                             valueType = AppFunctionStringTypeMetadata(isNullable = false),
                             description = "",
                         ),
-                    components = AppFunctionComponentsMetadata(emptyMap()),
+                    packageMetadata =
+                        AppFunctionPackageMetadata(
+                            packageName = "com.example",
+                            components = AppFunctionComponentsMetadata(emptyMap()),
+                        ),
                     description = "",
                     deprecation = null,
                 )
