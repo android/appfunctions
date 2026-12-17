@@ -246,59 +246,6 @@ class AppFunctionInstrumentationTest {
         }
 
     @Test
-    fun testDeleteMessage_success() =
-        runBlocking<Unit> {
-            try {
-                appFunctionManager.setAppFunctionEnabled(
-                    ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
-                    AppFunctionManager.APP_FUNCTION_STATE_ENABLED,
-                )
-                val deleteMessageMetadata =
-                    appFunctionManager
-                        .searchAppFunctions(
-                            AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
-                        )
-                        .single { it.id == ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE }
-                val testRecipient = recipientsRepository.getAllRecipients().first()
-                val targetMessageText = "Delete me test"
-                messageRepository.saveMessage(
-                    testRecipient.id,
-                    DisplayMessage(
-                        content = targetMessageText,
-                        sentAt = System.currentTimeMillis(),
-                        isInbound = false,
-                        senderName = "Me",
-                    ),
-                )
-
-                val request =
-                    ExecuteAppFunctionRequest(
-                        targetPackageName = context.packageName,
-                        ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
-                        AppFunctionData.Builder(
-                            deleteMessageMetadata.parameters,
-                            deleteMessageMetadata.components,
-                        )
-                            .setString("query", "Delete me")
-                            .setString("endpointValue", testRecipient.id)
-                            .build(),
-                    )
-
-                val response = appFunctionManager.executeAppFunction(request)
-                val successResponse = assertIs<ExecuteAppFunctionResponse.Success>(response)
-                val deleted =
-                    successResponse.returnValue
-                        .getBoolean(ExecuteAppFunctionResponse.Success.PROPERTY_RETURN_VALUE)
-                assertThat(deleted).isTrue()
-
-                val messages = messageRepository.getMessages(testRecipient.id).first()
-                val hasTargetMessage = messages.any { it.content == targetMessageText }
-                assertThat(hasTargetMessage).isFalse()
-            } finally {
-                appFunctionManager.setAppFunctionEnabled(
-                    ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
-                    AppFunctionManager.APP_FUNCTION_STATE_DEFAULT,
-                )
     fun testListContacts_returnsAllContactsAndGroups() =
         runBlocking<Unit> {
             val contacts =
@@ -375,6 +322,72 @@ class AppFunctionInstrumentationTest {
         }
 
     @Test
+    fun testListContacts_usesNewSurfaceIdForEachCall() =
+        runBlocking<Unit> {
+            fun JSONArray.surfaceId() = getJSONObject(0).getJSONObject("createSurface").getString("surfaceId")
+
+            assertThat(executeListContacts().a2uiMessages().surfaceId())
+                .isNotEqualTo(executeListContacts().a2uiMessages().surfaceId())
+        }
+
+    @Test
+    fun testDeleteMessage_success() =
+        runBlocking<Unit> {
+            try {
+                appFunctionManager.setAppFunctionEnabled(
+                    ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
+                    AppFunctionManager.APP_FUNCTION_STATE_ENABLED,
+                )
+                val deleteMessageMetadata =
+                    appFunctionManager
+                        .searchAppFunctions(
+                            AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
+                        )
+                        .single { it.id == ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE }
+                val testRecipient = recipientsRepository.getAllRecipients().first()
+                val targetMessageText = "Delete me test"
+                messageRepository.saveMessage(
+                    testRecipient.id,
+                    DisplayMessage(
+                        content = targetMessageText,
+                        sentAt = System.currentTimeMillis(),
+                        isInbound = false,
+                        senderName = "Me",
+                    ),
+                )
+
+                val request =
+                    ExecuteAppFunctionRequest(
+                        targetPackageName = context.packageName,
+                        ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
+                        AppFunctionData.Builder(
+                            deleteMessageMetadata.parameters,
+                            deleteMessageMetadata.packageMetadata.components,
+                        )
+                            .setString("query", "Delete me")
+                            .setString("endpointValue", testRecipient.id)
+                            .build(),
+                    )
+
+                val response = appFunctionManager.executeAppFunction(request)
+                val successResponse = assertIs<ExecuteAppFunctionResponse.Success>(response)
+                val deleted =
+                    successResponse.returnValue
+                        .getBoolean(ExecuteAppFunctionResponse.Success.PROPERTY_RETURN_VALUE)
+                assertThat(deleted).isTrue()
+
+                val messages = messageRepository.getMessages(testRecipient.id).first()
+                val hasTargetMessage = messages.any { it.content == targetMessageText }
+                assertThat(hasTargetMessage).isFalse()
+            } finally {
+                appFunctionManager.setAppFunctionEnabled(
+                    ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
+                    AppFunctionManager.APP_FUNCTION_STATE_DEFAULT,
+                )
+            }
+        }
+
+    @Test
     fun testDeleteMessage_noMatch_returnsFalse() =
         runBlocking<Unit> {
             try {
@@ -395,7 +408,7 @@ class AppFunctionInstrumentationTest {
                         ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
                         AppFunctionData.Builder(
                             deleteMessageMetadata.parameters,
-                            deleteMessageMetadata.components,
+                            deleteMessageMetadata.packageMetadata.components,
                         )
                             .setString("query", "nonexistent_query_string_xyz")
                             .build(),
@@ -436,7 +449,7 @@ class AppFunctionInstrumentationTest {
                         ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
                         AppFunctionData.Builder(
                             deleteMessageMetadata.parameters,
-                            deleteMessageMetadata.components,
+                            deleteMessageMetadata.packageMetadata.components,
                         )
                             .setString("query", "")
                             .build(),
@@ -452,13 +465,6 @@ class AppFunctionInstrumentationTest {
                     AppFunctionManager.APP_FUNCTION_STATE_DEFAULT,
                 )
             }
-        }
-    fun testListContacts_usesNewSurfaceIdForEachCall() =
-        runBlocking<Unit> {
-            fun JSONArray.surfaceId() = getJSONObject(0).getJSONObject("createSurface").getString("surfaceId")
-
-            assertThat(executeListContacts().a2uiMessages().surfaceId())
-                .isNotEqualTo(executeListContacts().a2uiMessages().surfaceId())
         }
 
     /** Executes listContacts and returns its return value. */
