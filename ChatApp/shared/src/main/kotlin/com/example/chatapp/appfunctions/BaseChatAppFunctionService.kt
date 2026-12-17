@@ -35,6 +35,7 @@ import androidx.appfunctions.AppFunctionStringValueConstraint
 import androidx.appfunctions.AppFunctionTextResource
 import androidx.appfunctions.ExecuteAppFunctionRequest
 import androidx.appfunctions.ExperimentalAppFunctionsApi
+import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
 import com.example.chatapp.data.CallManager
 import com.example.chatapp.data.DisplayMessage
 import com.example.chatapp.data.MessageRepository
@@ -282,6 +283,117 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
         }
 
         return "Message sent to: $displayName."
+    }
+
+    /**
+     * Create a new chat group with the specified name and members.
+     * Pass contact names or email addresses directly in [memberNames] without calling "searchContacts" first.
+     *
+     * @param groupName The display name for the new chat group. Cannot be empty or blank.
+     * @param memberNames List of contact names or email addresses to add to the group. Cannot be empty.
+     * @return The newly created [ChatGroup].
+     * @throws AppFunctionInvalidArgumentException If groupName is blank, memberNames is empty, or any member name is blank.
+     * @throws AppFunctionElementNotFoundException If any name in memberNames does not match an existing contact.
+     */
+    @OptIn(ExperimentalAppFunctionsApi::class)
+    @AppFunctionDeclaration(isDescribedByKDoc = true)
+    suspend fun createGroup(
+        request: ExecuteAppFunctionRequest,
+        groupName: String,
+        memberNames: List<String>,
+    ): ChatGroup {
+        if (groupName.isBlank()) {
+            throw AppFunctionInvalidArgumentException("Group name cannot be empty")
+        }
+        if (memberNames.isEmpty() || memberNames.any { it.isBlank() }) {
+            throw AppFunctionInvalidArgumentException("Member names cannot be empty")
+        }
+
+        val state = request.requestState
+        if (state != null) {
+            val resolvedIds =
+                state.getStringArray(STATE_KEY_RESOLVED_IDS)?.toMutableList() ?: mutableListOf()
+            val ambiguousQueries =
+                state.getStringArray(STATE_KEY_AMBIGUOUS_QUERIES)?.toList() ?: emptyList()
+
+            ambiguousQueries.forEachIndexed { index, query ->
+                val formResponse =
+                    request.inputResponses[disambiguateMemberKey(index)]
+                        as? AppFunctionElicitationResponse.FormData
+                        ?: throw AppFunctionInvalidArgumentException(
+                            "Missing contact selection for \"$query\".",
+                        )
+                val selectedOption =
+                    formResponse.data.getString(
+                        AppFunctionElicitationResponse.FormData.PROPERTY_ELICITATION_VALUE,
+                    )
+                val candidates = recipientsRepository.findRecipientsByQuery(query)
+                val matched =
+                    candidates.singleOrNull { formatContactOption(it) == selectedOption }
+                        ?: throw AppFunctionInvalidArgumentException(
+                            "Invalid contact selection \"$selectedOption\" for \"$query\".",
+                        )
+                resolvedIds.add(matched.id)
+            }
+
+            return recipientsRepository.createGroup(
+                name = groupName.trim(),
+                recipientIds = resolvedIds.distinct(),
+            )
+        }
+
+        val resolvedIds = mutableListOf<String>()
+        val ambiguous = mutableListOf<Pair<String, List<Recipient>>>()
+        for (query in memberNames) {
+            val matches = recipientsRepository.findRecipientsByQuery(query)
+            when {
+                matches.isEmpty() -> {
+                    throw AppFunctionElementNotFoundException("No contact found matching: $query")
+                }
+                matches.size == 1 -> {
+                    resolvedIds.add(matches.single().id)
+                }
+                else -> {
+                    ambiguous.add(query to matches)
+                }
+            }
+        }
+
+        if (ambiguous.isEmpty()) {
+            return recipientsRepository.createGroup(
+                name = groupName.trim(),
+                recipientIds = resolvedIds.distinct(),
+            )
+        }
+
+        val inputRequests =
+            ambiguous.mapIndexed { index, (query, matches) ->
+                disambiguateMemberKey(index) to
+                    AppFunctionElicitationRequest.Form(
+                        instruction = "Multiple contacts match \"$query\". Choose which contact to add to \"$groupName\".",
+                        responseDataTypeMetadata =
+                            AppFunctionStringTypeMetadata(
+                                isNullable = false,
+                                description = "Selected contact.",
+                                enumValues = matches.map { formatContactOption(it) }.toSet(),
+                            ),
+                    )
+            }.toMap()
+
+        val elicitationState =
+            PersistableBundle().apply {
+                putStringArray(STATE_KEY_RESOLVED_IDS, resolvedIds.toTypedArray())
+                putStringArray(
+                    STATE_KEY_AMBIGUOUS_QUERIES,
+                    ambiguous.map { it.first }.toTypedArray(),
+                )
+            }
+
+        throw AppFunctionInputRequiredException(
+            inputRequests = inputRequests,
+            errorMessage = "Multiple contacts match one or more member names. Please select the intended contact(s).",
+            requestState = elicitationState,
+        )
     }
 
     /**
@@ -543,6 +655,8 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
             }
     }
 
+    private fun formatContactOption(recipient: Recipient): String = "${recipient.name} (${recipient.email})"
+
     companion object {
         const val FUNCTION_ID_DELETE_MESSAGE =
             "com.example.chatapp.appfunctions.BaseChatAppFunctionService#deleteMessage"
@@ -556,11 +670,16 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
             )
 
         const val ELICITATION_KEY_CONFIRM_CLEAR = "confirm_clear"
+        const val ELICITATION_KEY_DISAMBIGUATE_PREFIX = "select_contact_"
 
         const val SCOPE_ALL = "ALL"
         const val SCOPE_MEDIA_ONLY = "MEDIA_ONLY"
 
         private const val STATE_KEY_REQUEST_ID = "request_id"
+        private const val STATE_KEY_RESOLVED_IDS = "resolved_ids"
+        private const val STATE_KEY_AMBIGUOUS_QUERIES = "ambiguous_queries"
         private const val EXTRA_REQUEST_ID = "request_id"
+
+        fun disambiguateMemberKey(index: Int): String = "$ELICITATION_KEY_DISAMBIGUATE_PREFIX$index"
     }
 }
