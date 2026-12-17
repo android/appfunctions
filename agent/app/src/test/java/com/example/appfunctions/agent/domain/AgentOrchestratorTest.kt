@@ -29,6 +29,7 @@ import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
 import androidx.core.net.toUri
 import com.example.appfunctions.agent.data.AgentInternalTools
+import com.example.appfunctions.agent.data.AgentInternalTools.Companion.EXPAND_APP
 import com.example.appfunctions.agent.data.AgentInternalTools.Companion.EXPAND_FUNCTION_DECLARATIONS
 import com.example.appfunctions.agent.data.AgentInternalTools.Companion.EXPAND_TOOL_DESCRIPTION
 import com.example.appfunctions.agent.data.FakeResultImageReader
@@ -45,6 +46,8 @@ import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 import com.example.appfunctions.agent.domain.appfunction.ConvertInputToAppFunctionDataUseCase
 import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionResult
 import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionUseCase
+import com.example.appfunctions.agent.domain.appfunction.ExtractA2uiResourcesUseCase
+import com.example.appfunctions.agent.domain.appfunction.ExtractA2uiResourcesUseCase.Companion.SHOWN_TO_USER
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsParams
 import com.example.appfunctions.agent.domain.appfunction.GetAppFunctionsUseCase
 import com.example.appfunctions.agent.domain.appfunction.LoadResultImagesUseCase
@@ -66,6 +69,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -112,6 +118,7 @@ class AgentOrchestratorTest {
                 convertInputToAppFunctionDataUseCase = convertInputToAppFunctionDataUseCase,
                 executeAppFunctionUseCase = executeAppFunctionUseCase,
                 loadResultImagesUseCase = LoadResultImagesUseCase(resultImageReader),
+                extractA2uiResourcesUseCase = ExtractA2uiResourcesUseCase(setOf(BASIC_CATALOG)),
                 savePendingIntentUseCase = savePendingIntentUseCase,
             )
     }
@@ -309,7 +316,8 @@ class AgentOrchestratorTest {
 
             val tool1 = createMockTool("com.example.calendar", "create_event")
             every { tool1.parameters } returns emptyList()
-            every { tool1.components } returns mockk(relaxed = true)
+            every { tool1.packageMetadata } returns
+                AppFunctionPackageMetadata("com.example.calendar", mockk(relaxed = true))
             mockAppFunctions(listOf(tool1))
 
             setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider)
@@ -684,6 +692,185 @@ class AgentOrchestratorTest {
         }
 
     @Test
+    fun `observeAndProcessMessages attaches the A2UI payloads of a result that the chat can render instead of sending them to the model`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "show my contacts")
+            val thread = createThread(threadId)
+            val llmProvider = mockk<LlmProvider>()
+            mockAppFunctions(listOf(createMockTool(CHAT_PKG, LIST_CONTACTS)))
+            setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider)
+            val payload = contactsA2uiPayload("contacts_1")
+            val contacts = JSONArray().put(JSONObject().put("contactDisplayName", "Alice Smith"))
+            setupTwoStepToolCallAndExecution(
+                llmProvider = llmProvider,
+                toolCall = LlmResponsePart.ToolCall(CHAT_PKG, LIST_CONTACTS, emptyMap(), "call_1"),
+                secondResponseText = "Here are your contacts.",
+                toolResultJson =
+                    JSONObject()
+                        .put("contacts", contacts)
+                        .put("resources", JSONArray().put(a2uiResource(payload)))
+                        .toString(),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            // The model gets the contacts, but not the A2UI payload that shows them to the user.
+            val expectedResultForModel =
+                JSONObject()
+                    .put("contacts", contacts)
+                    .put("resources", JSONArray().put(a2uiResource(SHOWN_TO_USER)))
+            coVerify {
+                llmProvider.generateResponse(
+                    previousInteractionId = "interaction_1",
+                    input =
+                        match<LlmInput.ToolResponse> { input ->
+                            input.outputs.single().result.isJsonEqualTo(expectedResultForModel)
+                        },
+                    tools = any(),
+                    apiKey = any(),
+                    modelName = any(),
+                )
+            }
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = "Here are your contacts.",
+                    processingStatus = MessageProcessingStatus.PROCESSED,
+                    pendingIntentId = null,
+                    targetPackageName = null,
+                    attachments = listOf(a2uiAttachment(payload)),
+                )
+            }
+        }
+
+    @Test
+    fun `observeAndProcessMessages sends the A2UI payloads that the chat can't render to the model without attaching them`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "text Alice that I'm late")
+            val thread = createThread(threadId)
+            val llmProvider = mockk<LlmProvider>()
+            mockAppFunctions(listOf(createMockTool(CHAT_PKG, FETCH_SEND_MESSAGE_DETAILS)))
+            setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider)
+            // Like ChatApp's fetchSendMessageDetails, whose catalog the agent doesn't support.
+            val payload =
+                JSONArray()
+                    .put(
+                        JSONObject()
+                            .put("version", "v0.9")
+                            .put("createSurface", JSONObject().put("surfaceId", "surface_1").put("catalogId", COMMS_CATALOG)),
+                    ).toString()
+            val toolResultJson = JSONObject().put("resources", JSONArray().put(a2uiResource(payload))).toString()
+            setupTwoStepToolCallAndExecution(
+                llmProvider = llmProvider,
+                toolCall =
+                    LlmResponsePart.ToolCall(
+                        packageName = CHAT_PKG,
+                        functionId = FETCH_SEND_MESSAGE_DETAILS,
+                        arguments = mapOf("endpointValue" to "1", "messageBody" to "I'm late"),
+                        callId = "call_1",
+                    ),
+                secondResponseText = "Should I send it?",
+                toolResultJson = toolResultJson,
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify {
+                llmProvider.generateResponse(
+                    previousInteractionId = "interaction_1",
+                    input =
+                        LlmInput.ToolResponse(
+                            listOf(
+                                ToolOutput(
+                                    functionId = FETCH_SEND_MESSAGE_DETAILS,
+                                    callId = "call_1",
+                                    result = toolResultJson,
+                                ),
+                            ),
+                        ),
+                    tools = any(),
+                    apiKey = any(),
+                    modelName = any(),
+                )
+            }
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = "Should I send it?",
+                    processingStatus = MessageProcessingStatus.PROCESSED,
+                    pendingIntentId = null,
+                    targetPackageName = null,
+                    attachments = emptyList(),
+                )
+            }
+        }
+
+    @Test
+    fun `observeAndProcessMessages attaches the A2UI payloads of every turn and the images of the latest one`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "show my contacts and draw a dog")
+            val thread = createThread(threadId)
+            val llmProvider = mockk<LlmProvider>()
+            val listContactsTool = createMockTool(CHAT_PKG, LIST_CONTACTS)
+            mockAppFunctions(listOf(listContactsTool, generateImageTool))
+            setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider)
+            resultImageReader.addImage(generatedImageUri(1), ToolOutputImage(mimeType = "image/png", data = byteArrayOf(1)))
+            resultImageReader.addImage(generatedImageUri(2), ToolOutputImage(mimeType = "image/png", data = byteArrayOf(2)))
+            every {
+                convertInputToAppFunctionDataUseCase(any(), any(), any())
+            } returns Result.success(AppFunctionData.EMPTY)
+            val firstPayload = contactsA2uiPayload("contacts_1")
+            val secondPayload = contactsA2uiPayload("contacts_2")
+            coEvery {
+                executeAppFunctionUseCase(function = listContactsTool, parameters = any(), threadId = any())
+            } returnsMany
+                listOf(firstPayload, secondPayload).map { payload ->
+                    ExecuteAppFunctionResult.Data(
+                        AppFunctionData.EMPTY,
+                        JSONObject().put("resources", JSONArray().put(a2uiResource(payload))).toString(),
+                    )
+                }
+            coEvery {
+                executeAppFunctionUseCase(function = generateImageTool, parameters = any(), threadId = any())
+            } returnsMany listOf(generatedImageResult(generatedImageUri(1)), generatedImageResult(generatedImageUri(2)))
+            mockLlmResponses(
+                llmProvider,
+                mutableListOf(),
+                mutableListOf(),
+                mutableListOf(),
+                success("i1", LlmResponsePart.ToolCall(CHAT_PKG, LIST_CONTACTS, emptyMap(), "c1")),
+                success("i2", generateImageCall("c2")),
+                success("i3", LlmResponsePart.ToolCall(CHAT_PKG, LIST_CONTACTS, emptyMap(), "c3")),
+                success("i4", generateImageCall("c4")),
+                LlmResponse.Success("i5", listOf(LlmResponsePart.Text("Here are your contacts and a dog."))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = "Here are your contacts and a dog.",
+                    processingStatus = MessageProcessingStatus.PROCESSED,
+                    pendingIntentId = null,
+                    targetPackageName = null,
+                    attachments =
+                        listOf(
+                            a2uiAttachment(firstPayload),
+                            a2uiAttachment(secondPayload),
+                            MessageAttachment(uri = generatedImageUri(2), mimeType = "image/png"),
+                        ),
+                )
+            }
+        }
+
+    @Test
     fun `progressive disclosure loads functions within the turn and shows each level`() =
         runTest {
             val threadId = "thread_1"
@@ -982,6 +1169,241 @@ class AgentOrchestratorTest {
             }
         }
 
+    @Test
+    fun `tool search loads the functions of an app with expand_app and keeps the declared tools unchanged`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Create a note")
+            val thread = createThread(threadId, llmModel = LlmModel(LlmProviderName.GEMINI, TOOL_SEARCH_MODEL))
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider, progressiveToolDisclosure = true)
+            every { llmProvider.supportsToolSearch(TOOL_SEARCH_MODEL) } returns true
+            mockToolSearchTools()
+            mockToolExecution()
+            mockExpandAppExecution()
+
+            val capturedTools = mutableListOf<List<AppFunctionMetadata>>()
+            val capturedToolSearches = mutableListOf<ToolSearch?>()
+            val capturedInputs = mutableListOf<LlmInput>()
+            val statusesAtCall = mutableListOf<AgentStatus>()
+            mockLlmResponsesWithToolSearch(
+                llmProvider,
+                capturedTools,
+                capturedToolSearches,
+                capturedInputs,
+                statusesAtCall,
+                success("i1", expandAppCall()),
+                success("i2", LlmResponsePart.ToolCall(NOTES_PKG, CREATE_NOTE, emptyMap(), "c2")),
+                LlmResponse.Success("i3", listOf(LlmResponsePart.Text("Done"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            verify {
+                getAppFunctionsUseCase(
+                    GetAppFunctionsParams(
+                        targetPackageNames = null,
+                        isEnabled = true,
+                        isConnected = true,
+                        includeInternalTools = true,
+                        progressiveToolDisclosure = false,
+                        toolSearch = true,
+                    ),
+                )
+            }
+            // Only the agent's own tools are declared, also after expand_app loaded the notes app's functions.
+            assertEquals(listOf(listOf(generateImageTool), listOf(generateImageTool), listOf(generateImageTool)), capturedTools)
+            val toolSearch = ToolSearch(tool = expandAppTool, loadableTools = listOf(createNoteTool))
+            assertEquals(listOf(toolSearch, toolSearch, toolSearch), capturedToolSearches)
+            assertEquals(
+                listOf(
+                    LlmInput.UserMessage("Create a note"),
+                    LlmInput.ToolResponse(
+                        listOf(
+                            ToolOutput(
+                                functionId = EXPAND_APP,
+                                callId = "c1",
+                                result = EXPAND_APP_RESULT,
+                                loadedTools = listOf(createNoteTool),
+                            ),
+                        ),
+                    ),
+                    LlmInput.ToolResponse(listOf(ToolOutput(functionId = CREATE_NOTE, callId = "c2", result = "{\"ok\":true}"))),
+                ),
+                capturedInputs,
+            )
+            assertEquals(
+                listOf(
+                    AgentStatus.CheckingCapabilities,
+                    AgentStatus.ExploringApps(listOf(NOTES_PKG)),
+                    AgentStatus.InvokingTool(CREATE_NOTE, NOTES_PKG),
+                ),
+                statusesAtCall,
+            )
+            assertEquals(AgentStatus.Idle, agentOrchestrator.status.value)
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = "Done",
+                    processingStatus = MessageProcessingStatus.PROCESSED,
+                    attachments = any(),
+                )
+            }
+        }
+
+    @Test
+    fun `the message after the provider finds out that the model lacks tool search uses the discovery tools`() =
+        runTest {
+            val threadId = "thread_1"
+            val first = createUserMessage(threadId, "Create a note", messageId = "msg_1")
+            val second = createUserMessage(threadId, "Create another", messageId = "msg_2")
+            val thread = createThread(threadId)
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, first, thread, llmProvider = llmProvider, progressiveToolDisclosure = true)
+            coEvery { observePendingMessagesUseCase(threadId) } returns
+                flow {
+                    delay(10)
+                    emit(first)
+                    delay(10)
+                    emit(second)
+                }
+            // The provider finds out during the first message that the model doesn't support tool search.
+            every { llmProvider.supportsToolSearch(any()) } returnsMany listOf(true, false)
+            mockProgressiveTools()
+            mockToolSearchTools()
+
+            val capturedTools = mutableListOf<List<AppFunctionMetadata>>()
+            val capturedToolSearches = mutableListOf<ToolSearch?>()
+            mockLlmResponsesWithToolSearch(
+                llmProvider,
+                capturedTools,
+                capturedToolSearches,
+                mutableListOf(),
+                mutableListOf(),
+                LlmResponse.Success("i1", listOf(LlmResponsePart.Text("One"))),
+                LlmResponse.Success("i2", listOf(LlmResponsePart.Text("Two"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(
+                listOf(ToolSearch(tool = expandAppTool, loadableTools = listOf(createNoteTool)), null),
+                capturedToolSearches,
+            )
+            assertEquals(
+                listOf(listOf(generateImageTool), listOf(expandToolDescriptionTool, expandFunctionDeclarationsTool)),
+                capturedTools,
+            )
+        }
+
+    @Test
+    fun `tool search is not checked when progressive disclosure is disabled`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Create a note")
+            val thread = createThread(threadId, llmModel = LlmModel(LlmProviderName.GEMINI, TOOL_SEARCH_MODEL))
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider, progressiveToolDisclosure = false)
+            every { llmProvider.supportsToolSearch(any()) } returns true
+            mockAppFunctions(listOf(generateImageTool, createNoteTool))
+
+            val capturedTools = mutableListOf<List<AppFunctionMetadata>>()
+            val capturedToolSearches = mutableListOf<ToolSearch?>()
+            mockLlmResponsesWithToolSearch(
+                llmProvider,
+                capturedTools,
+                capturedToolSearches,
+                mutableListOf(),
+                mutableListOf(),
+                LlmResponse.Success("i1", listOf(LlmResponsePart.Text("Ok"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            verify(exactly = 0) { llmProvider.supportsToolSearch(any()) }
+            assertEquals(listOf(listOf(generateImageTool, createNoteTool)), capturedTools)
+            assertEquals(listOf<ToolSearch?>(null), capturedToolSearches)
+        }
+
+    @Test
+    fun `tool search is not checked for a message targeting an app`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Create a note", targetPackageName = NOTES_PKG)
+            val thread = createThread(threadId, llmModel = LlmModel(LlmProviderName.GEMINI, TOOL_SEARCH_MODEL))
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider, progressiveToolDisclosure = true)
+            every { llmProvider.supportsToolSearch(any()) } returns true
+            mockAppFunctions(listOf(generateImageTool, createNoteTool))
+
+            val capturedTools = mutableListOf<List<AppFunctionMetadata>>()
+            val capturedToolSearches = mutableListOf<ToolSearch?>()
+            mockLlmResponsesWithToolSearch(
+                llmProvider,
+                capturedTools,
+                capturedToolSearches,
+                mutableListOf(),
+                mutableListOf(),
+                LlmResponse.Success("i1", listOf(LlmResponsePart.Text("Ok"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            verify(exactly = 0) { llmProvider.supportsToolSearch(any()) }
+            assertEquals(listOf(listOf(generateImageTool, createNoteTool)), capturedTools)
+            assertEquals(listOf<ToolSearch?>(null), capturedToolSearches)
+        }
+
+    @Test
+    fun `calling a function that tool search did not load returns a recoverable result that points to expand_app`() =
+        runTest {
+            val threadId = "thread_1"
+            val message = createUserMessage(threadId, "Delete my note")
+            val thread = createThread(threadId, llmModel = LlmModel(LlmProviderName.GEMINI, TOOL_SEARCH_MODEL))
+            val llmProvider = mockk<LlmProvider>()
+            setupDefaultMocks(threadId, message, thread, llmProvider = llmProvider, progressiveToolDisclosure = true)
+            every { llmProvider.supportsToolSearch(any()) } returns true
+            mockToolSearchTools()
+
+            val capturedInputs = mutableListOf<LlmInput>()
+            mockLlmResponsesWithToolSearch(
+                llmProvider,
+                mutableListOf(),
+                mutableListOf(),
+                capturedInputs,
+                mutableListOf(),
+                success("i1", LlmResponsePart.UnknownToolCall("notes_deleteNote", "c1")),
+                LlmResponse.Success("i2", listOf(LlmResponsePart.Text("Done"))),
+            )
+
+            agentOrchestrator.observeAndProcessMessages(threadId)
+
+            assertEquals(
+                LlmInput.ToolResponse(
+                    listOf(
+                        ToolOutput(
+                            functionId = "notes_deleteNote",
+                            callId = "c1",
+                            result =
+                                "{\"error\":\"Function 'notes_deleteNote' is not loaded. Call expand_app(package_name) to load the " +
+                                    "functions of its app before calling it.\"}",
+                        ),
+                    ),
+                ),
+                capturedInputs[1],
+            )
+            coVerify {
+                sendMessageUseCase(
+                    threadId = threadId,
+                    role = MessageRole.ASSISTANT,
+                    textContent = "Done",
+                    processingStatus = MessageProcessingStatus.PROCESSED,
+                    attachments = any(),
+                )
+            }
+        }
+
     private val createNoteTool by lazy { createMockTool(NOTES_PKG, CREATE_NOTE) }
     private val expandToolDescriptionTool by lazy {
         createMockTool(AgentInternalTools.INTERNAL_TOOL_PACKAGE, EXPAND_TOOL_DESCRIPTION)
@@ -990,6 +1412,7 @@ class AgentOrchestratorTest {
         createMockTool(AgentInternalTools.INTERNAL_TOOL_PACKAGE, EXPAND_FUNCTION_DECLARATIONS)
     }
     private val generateImageTool by lazy { createMockTool(AgentInternalTools.INTERNAL_TOOL_PACKAGE, GENERATE_IMAGE) }
+    private val expandAppTool by lazy { createMockTool(AgentInternalTools.INTERNAL_TOOL_PACKAGE, EXPAND_APP) }
 
     /** The type of an [AppFunctionUriGrant] in the metadata of a function. */
     private val uriGrantType =
@@ -1019,6 +1442,19 @@ class AgentOrchestratorTest {
             )
         every { getAppFunctionsUseCase(match { !it.progressiveToolDisclosure }) } returns
             flowOf(listOf(createNoteTool).groupBy(AppFunctionMetadata::packageMetadata))
+    }
+
+    /** Tool search requests get the agent's tools and the app functions together with the tool search tool. */
+    private fun mockToolSearchTools() {
+        every { getAppFunctionsUseCase(match { it.toolSearch }) } returns
+            flowOf(listOf(generateImageTool, createNoteTool, expandAppTool).groupBy(AppFunctionMetadata::packageMetadata))
+    }
+
+    /** expand_app returns the instructions of the notes app and loads its functions. */
+    private fun mockExpandAppExecution() {
+        coEvery {
+            executeAppFunctionUseCase(function = expandAppTool, parameters = any(), threadId = any())
+        } returns ExecuteAppFunctionResult.ToolsDiscovered(EXPAND_APP_RESULT, listOf(createNoteTool))
     }
 
     private fun mockToolExecution() {
@@ -1065,6 +1501,40 @@ class AgentOrchestratorTest {
         part: LlmResponsePart,
     ) = LlmResponse.Success(interactionId, listOf(part))
 
+    /** Like [mockLlmResponses], and also captures the tool search of each call. */
+    private fun mockLlmResponsesWithToolSearch(
+        llmProvider: LlmProvider,
+        capturedTools: MutableList<List<AppFunctionMetadata>>,
+        capturedToolSearches: MutableList<ToolSearch?>,
+        capturedInputs: MutableList<LlmInput>,
+        statusesAtCall: MutableList<AgentStatus>,
+        vararg responses: LlmResponse,
+    ) {
+        val queue = ArrayDeque(responses.toList())
+        coEvery {
+            llmProvider.generateResponse(
+                any(),
+                capture(capturedInputs),
+                capture(capturedTools),
+                any(),
+                any(),
+                any(),
+                captureNullable(capturedToolSearches),
+            )
+        } answers {
+            statusesAtCall.add(agentOrchestrator.status.value)
+            queue.removeFirst()
+        }
+    }
+
+    private fun expandAppCall() =
+        LlmResponsePart.ToolCall(
+            packageName = AgentInternalTools.INTERNAL_TOOL_PACKAGE,
+            functionId = EXPAND_APP,
+            arguments = mapOf(ToolDiscoveryTools.PARAM_PACKAGE_NAME to NOTES_PKG),
+            callId = "c1",
+        )
+
     private fun expandToolDescriptionCall() =
         LlmResponsePart.ToolCall(
             packageName = AgentInternalTools.INTERNAL_TOOL_PACKAGE,
@@ -1101,6 +1571,37 @@ class AgentOrchestratorTest {
         )
 
     private fun generatedImageUri(number: Int) = "content://com.example.appfunctions.agent.fileprovider/cache/generated_$number.png"
+
+    /** An A2UI payload of the Basic Catalog that lists contacts on the surface [surfaceId]. */
+    private fun contactsA2uiPayload(surfaceId: String): String =
+        JSONArray()
+            .put(
+                JSONObject()
+                    .put("version", "v0.9")
+                    .put("createSurface", JSONObject().put("surfaceId", surfaceId).put("catalogId", BASIC_CATALOG)),
+            ).put(
+                JSONObject()
+                    .put("version", "v0.9")
+                    .put(
+                        "updateComponents",
+                        JSONObject()
+                            .put("surfaceId", surfaceId)
+                            .put(
+                                "components",
+                                JSONArray().put(
+                                    JSONObject().put("id", "root").put("component", "Text").put("text", "Alice Smith"),
+                                ),
+                            ),
+                    ),
+            ).toString()
+
+    private fun a2uiResource(content: String) = JSONObject().put("mimeType", MessageAttachment.A2UI_MIME_TYPE).put("content", content)
+
+    private fun a2uiAttachment(payload: String) =
+        MessageAttachment(uri = "", mimeType = MessageAttachment.A2UI_MIME_TYPE, content = payload)
+
+    private fun String.isJsonEqualTo(expected: JSONObject): Boolean =
+        Json.parseToJsonElement(this) == Json.parseToJsonElement(expected.toString())
 
     private fun createUserMessage(
         threadId: String,
@@ -1143,7 +1644,6 @@ class AgentOrchestratorTest {
         every { tool.id } returns id
         every { tool.name } returns AppFunctionName(packageName, id)
         every { tool.parameters } returns emptyList()
-        every { tool.components } returns components
         every { tool.packageMetadata } returns pkgMetadata
         return tool
     }
@@ -1166,11 +1666,11 @@ class AgentOrchestratorTest {
         val uriGrant =
             AppFunctionData.serialize(
                 uriGrantType,
-                tool.components,
+                tool.packageMetadata.components,
                 AppFunctionUriGrant(uri.toUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION),
                 AppFunctionUriGrant::class.java,
             )
-        return AppFunctionData.Builder(tool.response, tool.components)
+        return AppFunctionData.Builder(tool.response, tool.packageMetadata.components)
             .setAppFunctionData(PROPERTY_RETURN_VALUE, uriGrant)
             .build()
     }
@@ -1199,6 +1699,8 @@ class AgentOrchestratorTest {
         coEvery { settingsRepository.progressiveToolDisclosure } returns
             flowOf(progressiveToolDisclosure)
         coEvery { llmProviderFactory.getProvider(LlmProviderName.GEMINI) } returns llmProvider
+        // Without tool search, progressive disclosure uses the discovery tools.
+        every { llmProvider.supportsToolSearch(any()) } returns false
     }
 
     private fun setupTwoStepToolCallAndExecution(
@@ -1261,5 +1763,12 @@ class AgentOrchestratorTest {
         const val GENERATE_IMAGE = "generateImage"
         const val WALLPAPER_PKG = "com.example.wallpaper"
         const val SET_WALLPAPER = "setWallpaper"
+        const val TOOL_SEARCH_MODEL = "gemini-3.6-flash"
+        const val EXPAND_APP_RESULT = "{\"instructions\":\"Notes app\"}"
+        const val CHAT_PKG = "com.example.chatapp"
+        const val LIST_CONTACTS = "listContacts"
+        const val FETCH_SEND_MESSAGE_DETAILS = "fetchSendMessageDetails"
+        const val BASIC_CATALOG = "https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json"
+        const val COMMS_CATALOG = "https://developers.google.com/connected-apps/a2ui/v0_9/comms_catalog_preview.json"
     }
 }

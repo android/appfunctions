@@ -398,7 +398,7 @@ class LiveAgentOrchestrator
                         try {
                             resolveRemoteFileToLocalUriUseCase(
                                 parameters = matchingTool.parameters,
-                                components = matchingTool.components,
+                                components = matchingTool.packageMetadata.components,
                                 inputs = inputs,
                             )
                         } catch (e: CancellationException) {
@@ -417,7 +417,7 @@ class LiveAgentOrchestrator
                     val appFunctionDataResult =
                         convertInputToAppFunctionDataUseCase(
                             parameters = matchingTool.parameters,
-                            components = matchingTool.components,
+                            components = matchingTool.packageMetadata.components,
                             inputs = convertedLocalFileInput,
                         )
                     if (appFunctionDataResult.isFailure) {

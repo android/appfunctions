@@ -25,6 +25,7 @@ import androidx.appfunctions.metadata.AppFunctionPackageMetadata
 import androidx.appfunctions.metadata.AppFunctionParameterMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
+import com.example.appfunctions.agent.data.AgentInternalTools.Companion.EXPAND_APP
 import com.example.appfunctions.agent.data.AgentInternalTools.Companion.EXPAND_FUNCTION_DECLARATIONS
 import com.example.appfunctions.agent.data.AgentInternalTools.Companion.EXPAND_TOOL_DESCRIPTION
 import com.example.appfunctions.agent.data.AgentInternalTools.Companion.INTERNAL_TOOL_PACKAGE
@@ -47,13 +48,14 @@ import javax.inject.Singleton
 /**
  * Internal agent tools that implement progressive disclosure for tool selection.
  *
- * Instead of declaring every app function up front, the model sees one line per app (embedded in
- * [EXPAND_TOOL_DESCRIPTION]) and then:
- * 1. calls [EXPAND_TOOL_DESCRIPTION] to read an app's full instructions and a one-line description
- *    of each of its functions (without schemas);
- * 2. calls [EXPAND_FUNCTION_DECLARATIONS] to load the declarations it needs. The result is an
- *    [ExecuteAppFunctionResult.ToolsDiscovered] whose tools the caller makes available for the rest
- *    of the current agent turn.
+ * Instead of declaring every app function up front, the model sees one line per app, embedded in
+ * the description of [EXPAND_TOOL_DESCRIPTION] or [EXPAND_APP], and then either:
+ * - calls [EXPAND_TOOL_DESCRIPTION] to read an app's full instructions and a one-line description
+ *   of each of its functions (without schemas), and [EXPAND_FUNCTION_DECLARATIONS] to load the
+ *   declarations it needs. The result is an [ExecuteAppFunctionResult.ToolsDiscovered] whose tools
+ *   the caller makes available for the rest of the current agent turn; or
+ * - with the LLM provider's tool search, calls [EXPAND_APP] to read an app's instructions and load
+ *   all of its functions, which the provider keeps callable for the rest of the conversation.
  *
  * This class is stateless: the available apps are passed in on every call and nothing is kept
  * across turns.
@@ -68,14 +70,7 @@ class ToolDiscoveryTools
          * Builds the tool discovery tools for [apps]. Returns no tools when there are no apps.
          */
         suspend fun buildTools(apps: Map<AppFunctionPackageMetadata, List<AppFunctionMetadata>>): List<AppFunctionMetadata> {
-            val catalog = resolveCatalog(apps)
-            if (catalog.isEmpty()) {
-                return emptyList()
-            }
-            val appLines =
-                catalog.joinToString(separator = "\n") { app ->
-                    "- ${app.label} (${app.packageName}): ${app.summary()}"
-                }
+            val appLines = appCatalogLines(apps) ?: return emptyList()
             return listOf(
                 AppFunctionMetadata(
                     name = AppFunctionName(INTERNAL_TOOL_PACKAGE, EXPAND_TOOL_DESCRIPTION),
@@ -123,6 +118,27 @@ class ToolDiscoveryTools
             )
         }
 
+        /**
+         * Builds the [EXPAND_APP] tool for [apps], for the LLM provider's tool search. Returns null
+         * when there are no apps.
+         */
+        suspend fun buildExpandAppTool(apps: Map<AppFunctionPackageMetadata, List<AppFunctionMetadata>>): AppFunctionMetadata? {
+            val appLines = appCatalogLines(apps) ?: return null
+            return AppFunctionMetadata(
+                name = AppFunctionName(INTERNAL_TOOL_PACKAGE, EXPAND_APP),
+                schema = null,
+                parameters = listOf(packageNameParameter()),
+                response = stringResponse("The app's instructions."),
+                description =
+                    "Returns an app's instructions and loads all of its functions, which you can then " +
+                        "call as tools for the rest of the conversation. Call this for each app you " +
+                        "need before calling its functions. Available apps:\n" +
+                        appLines,
+                deprecation = null,
+                packageMetadata = INTERNAL_PACKAGE_METADATA,
+            )
+        }
+
         /** Executes one of the tool discovery tools against the currently available [apps]. */
         suspend fun execute(
             function: AppFunctionMetadata,
@@ -144,6 +160,7 @@ class ToolDiscoveryTools
                         functions = entry.value,
                         requestedIds = parameters.getStringList(PARAM_FUNCTION_IDS).orEmpty(),
                     )
+                EXPAND_APP -> expandApp(entry.key, entry.value)
                 else -> throw IllegalArgumentException("Unknown tool discovery tool: ${function.id}")
             }
         }
@@ -210,6 +227,26 @@ class ToolDiscoveryTools
                 }
             return ExecuteAppFunctionResult.ToolsDiscovered(json.toString(), loaded)
         }
+
+        private suspend fun expandApp(
+            packageMetadata: AppFunctionPackageMetadata,
+            functions: List<AppFunctionMetadata>,
+        ): ExecuteAppFunctionResult {
+            val (label, instructions) = resolveAppInfo(packageMetadata)
+            val json =
+                buildJsonObject {
+                    put(PARAM_PACKAGE_NAME, packageMetadata.packageName)
+                    put("app_name", label)
+                    put("instructions", instructions ?: NO_INSTRUCTIONS)
+                }
+            return ExecuteAppFunctionResult.ToolsDiscovered(json.toString(), functions)
+        }
+
+        /** Returns one line per app with its label, package name and summary, or null when there are no apps. */
+        private suspend fun appCatalogLines(apps: Map<AppFunctionPackageMetadata, List<AppFunctionMetadata>>): String? =
+            resolveCatalog(apps).takeIf { it.isNotEmpty() }?.joinToString(separator = "\n") { app ->
+                "- ${app.label} (${app.packageName}): ${app.summary()}"
+            }
 
         private suspend fun resolveCatalog(apps: Map<AppFunctionPackageMetadata, List<AppFunctionMetadata>>): List<CatalogEntry> =
             coroutineScope {

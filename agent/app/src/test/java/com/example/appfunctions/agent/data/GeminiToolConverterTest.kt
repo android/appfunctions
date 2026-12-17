@@ -15,10 +15,12 @@
  */
 package com.example.appfunctions.agent.data
 
+import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.metadata.AppFunctionArrayTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionComponentsMetadata
 import androidx.appfunctions.metadata.AppFunctionMetadata
 import androidx.appfunctions.metadata.AppFunctionObjectTypeMetadata
+import androidx.appfunctions.metadata.AppFunctionPackageMetadata
 import androidx.appfunctions.metadata.AppFunctionParameterMetadata
 import androidx.appfunctions.metadata.AppFunctionReferenceTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
@@ -43,9 +45,7 @@ class GeminiToolConverterTest {
     fun getToolName_shortName_returnsCombinedName() {
         val tool =
             AppFunctionMetadata(
-                id = "com.example.my_function",
-                packageName = "com.example",
-                isEnabled = true,
+                name = AppFunctionName(packageName = "com.example", functionIdentifier = "com.example.my_function"),
                 schema = null,
                 parameters = emptyList(),
                 response =
@@ -53,7 +53,8 @@ class GeminiToolConverterTest {
                         valueType = AppFunctionStringTypeMetadata(isNullable = false),
                         description = "",
                     ),
-                components = AppFunctionComponentsMetadata(emptyMap()),
+                packageMetadata =
+                    AppFunctionPackageMetadata(packageName = "com.example", components = AppFunctionComponentsMetadata(emptyMap())),
                 description = "",
                 deprecation = null,
             )
@@ -68,9 +69,7 @@ class GeminiToolConverterTest {
             "com.example.verylongpackagename.that.exceeds.onehundredtwentyeight.chars.which.is.the.maximum.length.of.gemini.function.names"
         val tool =
             AppFunctionMetadata(
-                id = "$longPackageName.my_function",
-                packageName = longPackageName,
-                isEnabled = true,
+                name = AppFunctionName(packageName = longPackageName, functionIdentifier = "$longPackageName.my_function"),
                 schema = null,
                 parameters = emptyList(),
                 response =
@@ -78,7 +77,8 @@ class GeminiToolConverterTest {
                         valueType = AppFunctionStringTypeMetadata(isNullable = false),
                         description = "",
                     ),
-                components = AppFunctionComponentsMetadata(emptyMap()),
+                packageMetadata =
+                    AppFunctionPackageMetadata(packageName = longPackageName, components = AppFunctionComponentsMetadata(emptyMap())),
                 description = "",
                 deprecation = null,
             )
@@ -316,9 +316,7 @@ class GeminiToolConverterTest {
             )
         val tool =
             AppFunctionMetadata(
-                id = "com.example.my_function",
-                packageName = "com.example",
-                isEnabled = true,
+                name = AppFunctionName(packageName = "com.example", functionIdentifier = "com.example.my_function"),
                 schema = null,
                 parameters = listOf(parameter),
                 response =
@@ -326,7 +324,8 @@ class GeminiToolConverterTest {
                         valueType = AppFunctionStringTypeMetadata(isNullable = false),
                         description = "",
                     ),
-                components = AppFunctionComponentsMetadata(emptyMap()),
+                packageMetadata =
+                    AppFunctionPackageMetadata(packageName = "com.example", components = AppFunctionComponentsMetadata(emptyMap())),
                 description = "Test function",
                 deprecation = null,
             )
@@ -372,9 +371,7 @@ class GeminiToolConverterTest {
             )
         val tool =
             AppFunctionMetadata(
-                id = "com.example.my_function",
-                packageName = "com.example",
-                isEnabled = true,
+                name = AppFunctionName(packageName = "com.example", functionIdentifier = "com.example.my_function"),
                 schema = null,
                 parameters = listOf(parameter),
                 response =
@@ -382,7 +379,8 @@ class GeminiToolConverterTest {
                         valueType = AppFunctionStringTypeMetadata(isNullable = false),
                         description = "",
                     ),
-                components = AppFunctionComponentsMetadata(emptyMap()),
+                packageMetadata =
+                    AppFunctionPackageMetadata(packageName = "com.example", components = AppFunctionComponentsMetadata(emptyMap())),
                 description = "",
                 deprecation = null,
             )
@@ -433,9 +431,7 @@ class GeminiToolConverterTest {
             )
         val tool =
             AppFunctionMetadata(
-                id = "com.example.my_function",
-                packageName = "com.example",
-                isEnabled = true,
+                name = AppFunctionName(packageName = "com.example", functionIdentifier = "com.example.my_function"),
                 schema = null,
                 parameters = listOf(parameter),
                 response =
@@ -443,7 +439,8 @@ class GeminiToolConverterTest {
                         valueType = AppFunctionStringTypeMetadata(isNullable = false),
                         description = "",
                     ),
-                components = AppFunctionComponentsMetadata(emptyMap()),
+                packageMetadata =
+                    AppFunctionPackageMetadata(packageName = "com.example", components = AppFunctionComponentsMetadata(emptyMap())),
                 description = "",
                 deprecation = null,
             )
@@ -500,9 +497,7 @@ class GeminiToolConverterTest {
         val components = AppFunctionComponentsMetadata(dataTypes = mapOf("MyType" to objectType))
         val tool =
             AppFunctionMetadata(
-                id = "com.example.my_function",
-                packageName = "com.example",
-                isEnabled = true,
+                name = AppFunctionName(packageName = "com.example", functionIdentifier = "com.example.my_function"),
                 schema = null,
                 parameters = listOf(parameter),
                 response =
@@ -510,7 +505,8 @@ class GeminiToolConverterTest {
                         valueType = AppFunctionStringTypeMetadata(isNullable = false),
                         description = "",
                     ),
-                components = components,
+                packageMetadata =
+                    AppFunctionPackageMetadata(packageName = "com.example", components = components),
                 description = "",
                 deprecation = null,
             )
@@ -559,9 +555,7 @@ class GeminiToolConverterTest {
             )
         val tool =
             AppFunctionMetadata(
-                id = "com.example.my_function",
-                packageName = "com.example",
-                isEnabled = true,
+                name = AppFunctionName(packageName = "com.example", functionIdentifier = "com.example.my_function"),
                 schema = null,
                 parameters = listOf(parameter),
                 response =
@@ -569,7 +563,8 @@ class GeminiToolConverterTest {
                         valueType = AppFunctionStringTypeMetadata(isNullable = false),
                         description = "",
                     ),
-                components = AppFunctionComponentsMetadata(emptyMap()),
+                packageMetadata =
+                    AppFunctionPackageMetadata(packageName = "com.example", components = AppFunctionComponentsMetadata(emptyMap())),
                 description = "",
                 deprecation = null,
             )
@@ -589,9 +584,7 @@ class GeminiToolConverterTest {
             )
         val tool =
             AppFunctionMetadata(
-                id = "com.example.my_function",
-                packageName = "com.example",
-                isEnabled = true,
+                name = AppFunctionName(packageName = "com.example", functionIdentifier = "com.example.my_function"),
                 schema = null,
                 parameters = listOf(parameter),
                 response =
@@ -599,7 +592,8 @@ class GeminiToolConverterTest {
                         valueType = AppFunctionStringTypeMetadata(isNullable = false),
                         description = "",
                     ),
-                components = AppFunctionComponentsMetadata(emptyMap()),
+                packageMetadata =
+                    AppFunctionPackageMetadata(packageName = "com.example", components = AppFunctionComponentsMetadata(emptyMap())),
                 description = "Test function",
                 deprecation = null,
             )
@@ -641,9 +635,7 @@ class GeminiToolConverterTest {
             )
         val tool =
             AppFunctionMetadata(
-                id = "com.example.my_function",
-                packageName = "com.example",
-                isEnabled = true,
+                name = AppFunctionName(packageName = "com.example", functionIdentifier = "com.example.my_function"),
                 schema = null,
                 parameters = listOf(parameter),
                 response =
@@ -651,7 +643,8 @@ class GeminiToolConverterTest {
                         valueType = AppFunctionStringTypeMetadata(isNullable = false),
                         description = "",
                     ),
-                components = AppFunctionComponentsMetadata(emptyMap()),
+                packageMetadata =
+                    AppFunctionPackageMetadata(packageName = "com.example", components = AppFunctionComponentsMetadata(emptyMap())),
                 description = "Test function",
                 deprecation = null,
             )
@@ -701,9 +694,7 @@ class GeminiToolConverterTest {
             )
         val tool =
             AppFunctionMetadata(
-                id = "com.example.my_function",
-                packageName = "com.example",
-                isEnabled = true,
+                name = AppFunctionName(packageName = "com.example", functionIdentifier = "com.example.my_function"),
                 schema = null,
                 parameters = listOf(parameter),
                 response =
@@ -711,7 +702,8 @@ class GeminiToolConverterTest {
                         valueType = AppFunctionStringTypeMetadata(isNullable = false),
                         description = "",
                     ),
-                components = AppFunctionComponentsMetadata(emptyMap()),
+                packageMetadata =
+                    AppFunctionPackageMetadata(packageName = "com.example", components = AppFunctionComponentsMetadata(emptyMap())),
                 description = "Test function",
                 deprecation = null,
             )
@@ -744,9 +736,7 @@ class GeminiToolConverterTest {
 
     private fun createTool(id: String): AppFunctionMetadata =
         AppFunctionMetadata(
-            id = id,
-            packageName = "com.example",
-            isEnabled = true,
+            name = AppFunctionName(packageName = "com.example", functionIdentifier = id),
             schema = null,
             parameters = emptyList(),
             response =
@@ -754,7 +744,8 @@ class GeminiToolConverterTest {
                     valueType = AppFunctionStringTypeMetadata(isNullable = false),
                     description = "",
                 ),
-            components = AppFunctionComponentsMetadata(emptyMap()),
+            packageMetadata =
+                AppFunctionPackageMetadata(packageName = "com.example", components = AppFunctionComponentsMetadata(emptyMap())),
             description = "",
             deprecation = null,
         )

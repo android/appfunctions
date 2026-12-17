@@ -29,6 +29,7 @@ import androidx.appfunctions.metadata.AppFunctionParameterMetadata
 import androidx.appfunctions.metadata.AppFunctionResponseMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
 import androidx.test.core.app.ApplicationProvider
+import com.example.appfunctions.agent.data.AgentInternalTools.Companion.EXPAND_APP
 import com.example.appfunctions.agent.data.AgentInternalTools.Companion.EXPAND_FUNCTION_DECLARATIONS
 import com.example.appfunctions.agent.data.AgentInternalTools.Companion.EXPAND_TOOL_DESCRIPTION
 import com.example.appfunctions.agent.domain.appfunction.ExecuteAppFunctionResult
@@ -37,12 +38,15 @@ import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -61,19 +65,16 @@ class ToolDiscoveryToolsTest {
     private val deleteNote = function(notesPackage, "deleteNote", "Deletes a note.\nIrreversible.")
     private val sendMessage = function(chatPackage, "sendMessage", "Sends a message.")
     private val apps = mapOf(notesPackage to listOf(createNote, deleteNote), chatPackage to listOf(sendMessage))
+    private val notesInstructions =
+        "Manage notes, e.g. shopping lists. Use createNote to add a note and " +
+            "deleteNote to remove one; always confirm with the user before deleting " +
+            "anything because deletion cannot be undone."
 
     private val toolDiscoveryTools = ToolDiscoveryTools(context)
 
     @Before
     fun setUp() {
-        mockApp(
-            packageMetadata = notesPackage,
-            label = "Notes",
-            instructions =
-                "Manage notes, e.g. shopping lists. Use createNote to add a note and " +
-                    "deleteNote to remove one; always confirm with the user before deleting " +
-                    "anything because deletion cannot be undone.",
-        )
+        mockApp(packageMetadata = notesPackage, label = "Notes", instructions = notesInstructions)
         mockApp(packageMetadata = chatPackage, label = "Chat", instructions = null)
     }
 
@@ -172,6 +173,73 @@ class ToolDiscoveryToolsTest {
             assertEquals(
                 listOf("sendMessage", "missing"),
                 json["not_found"]!!.jsonArray.map { it.jsonPrimitive.content },
+            )
+        }
+
+    @Test
+    fun `buildExpandAppTool returns expand_app with the app catalog in its description`() =
+        runTest {
+            val tool = toolDiscoveryTools.buildExpandAppTool(apps)
+
+            assertEquals(
+                AppFunctionMetadata(
+                    name = AppFunctionName(AgentInternalTools.INTERNAL_TOOL_PACKAGE, EXPAND_APP),
+                    schema = null,
+                    parameters =
+                        listOf(
+                            AppFunctionParameterMetadata(
+                                name = ToolDiscoveryTools.PARAM_PACKAGE_NAME,
+                                isRequired = true,
+                                dataType = AppFunctionStringTypeMetadata(isNullable = false),
+                                description = "The package name of the app, from the list of available apps.",
+                            ),
+                        ),
+                    response =
+                        AppFunctionResponseMetadata(
+                            valueType = AppFunctionStringTypeMetadata(isNullable = false),
+                            description = "The app's instructions.",
+                        ),
+                    description =
+                        "Returns an app's instructions and loads all of its functions, which you can then call as tools " +
+                            "for the rest of the conversation. Call this for each app you need before calling its functions. " +
+                            "Available apps:\n" +
+                            "- Notes ($NOTES_PKG): Manage notes, e.g. shopping lists.\n" +
+                            "- Chat ($CHAT_PKG): Functions: sendMessage",
+                    deprecation = null,
+                    packageMetadata =
+                        AppFunctionPackageMetadata(
+                            packageName = AgentInternalTools.INTERNAL_TOOL_PACKAGE,
+                            components = AppFunctionComponentsMetadata(),
+                        ),
+                ),
+                tool,
+            )
+        }
+
+    @Test
+    fun `buildExpandAppTool returns null when there are no apps`() =
+        runTest {
+            assertNull(toolDiscoveryTools.buildExpandAppTool(emptyMap()))
+        }
+
+    @Test
+    fun `expand_app returns the instructions of the app and loads all of its functions`() =
+        runTest {
+            val tool = toolDiscoveryTools.buildExpandAppTool(apps)!!
+
+            val result = toolDiscoveryTools.execute(tool, data(tool, packageName = NOTES_PKG), apps)
+
+            assertEquals(
+                ExecuteAppFunctionResult.ToolsDiscovered(
+                    formattedJson =
+                        buildJsonObject {
+                            put(ToolDiscoveryTools.PARAM_PACKAGE_NAME, NOTES_PKG)
+                            put("app_name", "Notes")
+                            put("instructions", notesInstructions)
+                        }.toString(),
+                    tools = listOf(createNote, deleteNote),
+                ),
+                result,
             )
         }
 
