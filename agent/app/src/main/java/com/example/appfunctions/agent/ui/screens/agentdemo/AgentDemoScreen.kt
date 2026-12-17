@@ -143,8 +143,8 @@ import com.example.appfunctions.agent.data.db.entities.MessageRole
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 import com.example.appfunctions.agent.domain.AgentStatus
 import com.example.appfunctions.agent.domain.appfunction.AppInfo
-import com.example.appfunctions.agent.ui.a2ui.A2uiMessageSurfaces
 import com.example.appfunctions.agent.ui.a2ui.A2uiSurfaces
+import com.example.appfunctions.agent.ui.a2ui.MessageA2ui
 import com.example.appfunctions.agent.ui.screens.debugging.LazyExposedDropdownMenu
 import com.example.appfunctions.agent.ui.screens.main.StatusWarningDialog
 import com.example.appfunctions.agent.ui.theme.AppFunctionsAgentTheme
@@ -531,7 +531,7 @@ fun AgentDemoLoadedScreen(
                                     message.pendingIntentId in uiState.activePendingActionIds,
                                 installedApps = uiState.installedApps,
                                 onConfirmAction = { onEvent(AgentUiEvent.OnConfirmAction(it)) },
-                                a2uiSurfaces = uiState.a2uiSurfaces[message.messageId] ?: A2uiMessageSurfaces(),
+                                a2ui = uiState.a2uiByMessageId[message.messageId] ?: MessageA2ui(),
                             )
                         }
                     }
@@ -884,7 +884,7 @@ fun MessageBubble(
     isValidAction: Boolean,
     installedApps: List<AppInfo>,
     onConfirmAction: (String) -> Unit,
-    a2uiSurfaces: A2uiMessageSurfaces = A2uiMessageSurfaces(),
+    a2ui: MessageA2ui = MessageA2ui(),
 ) {
     val alignment = if (message.role == MessageRole.USER) Alignment.End else Alignment.Start
     val isError = message.processingStatus == MessageProcessingStatus.FAILED
@@ -1075,10 +1075,10 @@ fun MessageBubble(
                     )
                 }
             }
-            if (a2uiSurfaces.surfaces.isNotEmpty() || a2uiSurfaces.errors.isNotEmpty()) {
+            if (a2ui.surfaces.isNotEmpty() || a2ui.errors.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(6.dp))
                 A2uiSurfaces(
-                    content = a2uiSurfaces,
+                    a2ui = a2ui,
                     modifier = Modifier.fillMaxWidth(0.85f),
                 )
             }

@@ -90,8 +90,8 @@ class A2uiSurfacesTest {
     ) {
         stateHolder.setMessages(listOf(message(payload)))
         composeRule.setContent {
-            val surfaces by stateHolder.surfaces.collectAsState()
-            content { A2uiSurfaces(content = surfaces[MESSAGE_ID] ?: A2uiMessageSurfaces()) }
+            val surfaces by stateHolder.a2uiByMessageId.collectAsState()
+            content { A2uiSurfaces(a2ui = surfaces[MESSAGE_ID] ?: MessageA2ui()) }
         }
     }
 
@@ -177,7 +177,7 @@ class A2uiSurfacesTest {
 
     @Test
     fun noSurfacesOrErrors_takeNoSpace() {
-        composeRule.setContent { A2uiSurfaces(content = A2uiMessageSurfaces(), modifier = Modifier.testTag("surfaces")) }
+        composeRule.setContent { A2uiSurfaces(a2ui = MessageA2ui(), modifier = Modifier.testTag("surfaces")) }
 
         composeRule.onNodeWithTag("surfaces").assertDoesNotExist()
     }

@@ -141,10 +141,10 @@ class AgentDemoViewModel
             }
 
             viewModelScope.launch {
-                a2uiSurfacesStateHolder.surfaces.collect { a2uiSurfaces ->
+                a2uiSurfacesStateHolder.a2uiByMessageId.collect { a2uiByMessageId ->
                     val currentState = _uiState.value
                     if (currentState is AgentUiState.Loaded) {
-                        _uiState.value = currentState.copy(a2uiSurfaces = a2uiSurfaces)
+                        _uiState.value = currentState.copy(a2uiByMessageId = a2uiByMessageId)
                     }
                 }
             }
@@ -241,7 +241,7 @@ class AgentDemoViewModel
                                 installedApps = config.installedApps,
                                 availableModels = config.modelChoices.availableModels,
                                 defaultModel = config.modelChoices.defaultModel,
-                                a2uiSurfaces = a2uiSurfacesStateHolder.surfaces.value,
+                                a2uiByMessageId = a2uiSurfacesStateHolder.a2uiByMessageId.value,
                                 unsupportedA2uiEvent = currentLoadedState?.unsupportedA2uiEvent,
                             )
 

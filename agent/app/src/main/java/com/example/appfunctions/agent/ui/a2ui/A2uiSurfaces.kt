@@ -41,28 +41,28 @@ import com.example.appfunctions.agent.R
 import com.example.appfunctions.agent.ui.theme.AppFunctionsAgentTheme
 
 /**
- * Renders what the A2UI attachments of a message show, which [A2uiSurfacesStateHolder] owns: their
- * surfaces with Material 3, and the errors of the payloads that couldn't be rendered. Takes up no
- * space when there is neither.
+ * Renders [a2ui], what the A2UI attachments of a message show, which [A2uiSurfacesStateHolder]
+ * owns: their surfaces with Material 3, and the errors of the payloads that couldn't be rendered.
+ * Takes up no space when there is neither.
  */
 @Composable
 fun A2uiSurfaces(
-    content: A2uiMessageSurfaces,
+    a2ui: MessageA2ui,
     modifier: Modifier = Modifier,
 ) {
-    if (content.surfaces.isEmpty() && content.errors.isEmpty()) {
+    if (a2ui.surfaces.isEmpty() && a2ui.errors.isEmpty()) {
         return
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        content.surfaces.forEach { surface ->
+        a2ui.surfaces.forEach { surface ->
             // Keyed by instance: the payloads of a message can use the same surface IDs.
             key(surface) {
                 // The chat is a LazyColumn, and a List in a surface can't be measured with unbounded height.
                 A2uiSurface(surfaceModel = surface, modifier = Modifier.heightIn(max = MAX_SURFACE_HEIGHT))
             }
         }
-        if (content.errors.isNotEmpty()) {
-            A2uiErrors(errors = content.errors)
+        if (a2ui.errors.isNotEmpty()) {
+            A2uiErrors(errors = a2ui.errors)
         }
     }
 }

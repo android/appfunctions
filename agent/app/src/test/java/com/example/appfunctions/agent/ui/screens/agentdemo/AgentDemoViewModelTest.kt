@@ -46,10 +46,10 @@ import com.example.appfunctions.agent.domain.live.CheckVoiceServiceActiveUseCase
 import com.example.appfunctions.agent.domain.pendingintent.ConsumePendingIntentUseCase
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
 import com.example.appfunctions.agent.domain.pendingintent.ObserveActivePendingIntentsUseCase
-import com.example.appfunctions.agent.ui.a2ui.A2uiMessageSurfaces
 import com.example.appfunctions.agent.ui.a2ui.A2uiSurfacesStateHolder
 import com.example.appfunctions.agent.ui.a2ui.FakeA2uiMessageProcessor
 import com.example.appfunctions.agent.ui.a2ui.FakeA2uiSurfaceModel
+import com.example.appfunctions.agent.ui.a2ui.MessageA2ui
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -586,8 +586,8 @@ class AgentDemoViewModelTest {
                 )
 
             assertEquals(
-                mapOf("msg-1" to A2uiMessageSurfaces(surfaces = listOf(FakeA2uiSurfaceModel("contacts")))),
-                (viewModel.uiState.value as AgentUiState.Loaded).a2uiSurfaces,
+                mapOf("msg-1" to MessageA2ui(surfaces = listOf(FakeA2uiSurfaceModel("contacts")))),
+                (viewModel.uiState.value as AgentUiState.Loaded).a2uiByMessageId,
             )
         }
 
@@ -602,11 +602,11 @@ class AgentDemoViewModelTest {
             a2uiProcessors[1].processError(error)
 
             assertEquals(
-                A2uiMessageSurfaces(
+                MessageA2ui(
                     surfaces = listOf(FakeA2uiSurfaceModel("contacts"), FakeA2uiSurfaceModel("groups")),
                     errors = listOf(error),
                 ),
-                (viewModel.uiState.value as AgentUiState.Loaded).a2uiSurfaces["msg-1"],
+                (viewModel.uiState.value as AgentUiState.Loaded).a2uiByMessageId["msg-1"],
             )
         }
 
@@ -626,8 +626,8 @@ class AgentDemoViewModelTest {
             viewModel.onEvent(AgentUiEvent.OnThreadSelected("thread-2"))
 
             assertEquals(
-                mapOf("msg-2" to A2uiMessageSurfaces(surfaces = listOf(FakeA2uiSurfaceModel("groups")))),
-                (viewModel.uiState.value as AgentUiState.Loaded).a2uiSurfaces,
+                mapOf("msg-2" to MessageA2ui(surfaces = listOf(FakeA2uiSurfaceModel("groups")))),
+                (viewModel.uiState.value as AgentUiState.Loaded).a2uiByMessageId,
             )
         }
 

@@ -76,15 +76,15 @@ class A2uiSurfacesStateHolder
         private val processingJobs = mutableMapOf<String, List<Job>>()
 
         /** What each A2UI attachment shows, by message ID. Only accessed on the main thread. */
-        private val attachments = mutableMapOf<String, MutableList<A2uiMessageSurfaces>>()
-        private val _surfaces = MutableStateFlow<Map<String, A2uiMessageSurfaces>>(emptyMap())
+        private val attachments = mutableMapOf<String, MutableList<MessageA2ui>>()
+        private val _a2uiByMessageId = MutableStateFlow<Map<String, MessageA2ui>>(emptyMap())
         private val _events = MutableSharedFlow<A2uiClientEventMessage>(extraBufferCapacity = EVENT_BUFFER_CAPACITY)
 
         /**
          * What the A2UI attachments of each message show, by message ID: their surfaces, and the
          * errors of the payloads that couldn't be rendered.
          */
-        val surfaces: StateFlow<Map<String, A2uiMessageSurfaces>> = _surfaces.asStateFlow()
+        val a2uiByMessageId: StateFlow<Map<String, MessageA2ui>> = _a2uiByMessageId.asStateFlow()
 
         /** The events that the user triggers in the surfaces, e.g. with a button whose action is an event. */
         val events: SharedFlow<A2uiClientEventMessage> = _events.asSharedFlow()
@@ -106,11 +106,11 @@ class A2uiSurfacesStateHolder
                     processingJobs.remove(messageId)?.forEach(Job::cancel)
                     attachments.remove(messageId)
                 }
-                _surfaces.update { it - goneMessageIds }
+                _a2uiByMessageId.update { it - goneMessageIds }
             }
             for ((messageId, payloads) in payloadsByMessageId) {
                 if (messageId !in processingJobs) {
-                    attachments[messageId] = MutableList(payloads.size) { A2uiMessageSurfaces() }
+                    attachments[messageId] = MutableList(payloads.size) { MessageA2ui() }
                     processingJobs[messageId] =
                         payloads.mapIndexed { index, payload -> process(messageId, index, payload) }
                 }
@@ -156,16 +156,16 @@ class A2uiSurfacesStateHolder
         private fun updateAttachment(
             messageId: String,
             index: Int,
-            transform: (A2uiMessageSurfaces) -> A2uiMessageSurfaces,
+            transform: (MessageA2ui) -> MessageA2ui,
         ) {
             val messageAttachments = attachments[messageId] ?: return
             messageAttachments[index] = transform(messageAttachments[index])
             val message =
-                A2uiMessageSurfaces(
+                MessageA2ui(
                     surfaces = messageAttachments.flatMap { it.surfaces },
                     errors = messageAttachments.flatMap { it.errors },
                 )
-            _surfaces.update { it + (messageId to message) }
+            _a2uiByMessageId.update { it + (messageId to message) }
         }
 
         /** Splits an A2UI payload, a JSON array of messages or a single message, into its messages. */
@@ -192,7 +192,7 @@ class A2uiSurfacesStateHolder
  * @property errors The errors that the attachments reported, e.g. for an invalid payload, to tell the
  *   user why something they were promised isn't shown.
  */
-data class A2uiMessageSurfaces(
+data class MessageA2ui(
     val surfaces: List<A2uiSurfaceModel> = emptyList(),
     val errors: List<A2uiClientErrorMessage> = emptyList(),
 )

@@ -78,7 +78,7 @@ class A2uiSurfacesStateHolderTest {
 
             assertEquals(
                 mapOf("m1" to listOf("contacts", "favorites"), "m2" to listOf("groups")),
-                stateHolder.surfaces.value.mapValues { (_, content) -> content.surfaces.map { it.id } },
+                stateHolder.a2uiByMessageId.value.mapValues { (_, a2ui) -> a2ui.surfaces.map { it.id } },
             )
         }
 
@@ -91,9 +91,9 @@ class A2uiSurfacesStateHolderTest {
             stateHolder.setMessages(listOf(message("m1", surfacePayload("preview"), surfacePayload("preview"))))
             advanceUntilIdle()
 
-            val content = stateHolder.surfaces.value.getValue("m1")
-            assertEquals(listOf("preview", "preview"), content.surfaces.map { it.id })
-            assertEquals(emptyList<A2uiClientErrorMessage>(), content.errors)
+            val a2ui = stateHolder.a2uiByMessageId.value.getValue("m1")
+            assertEquals(listOf("preview", "preview"), a2ui.surfaces.map { it.id })
+            assertEquals(emptyList<A2uiClientErrorMessage>(), a2ui.errors)
         }
 
     @Test
@@ -103,13 +103,13 @@ class A2uiSurfacesStateHolderTest {
             val message = message("m1", surfacePayload("contacts"))
             stateHolder.setMessages(listOf(message))
             advanceUntilIdle()
-            val surface = stateHolder.surfaces.value.getValue("m1").surfaces.single()
+            val surface = stateHolder.a2uiByMessageId.value.getValue("m1").surfaces.single()
 
             // A new message arrives in the thread.
             stateHolder.setMessages(listOf(message, message("m2", surfacePayload("groups"))))
             advanceUntilIdle()
 
-            assertSame(surface, stateHolder.surfaces.value.getValue("m1").surfaces.single())
+            assertSame(surface, stateHolder.a2uiByMessageId.value.getValue("m1").surfaces.single())
         }
 
     @Test
@@ -123,7 +123,7 @@ class A2uiSurfacesStateHolderTest {
             stateHolder.setMessages(listOf(message("m2", surfacePayload("groups"))))
             advanceUntilIdle()
 
-            assertEquals(setOf("m2"), stateHolder.surfaces.value.keys)
+            assertEquals(setOf("m2"), stateHolder.a2uiByMessageId.value.keys)
         }
 
     @Test
@@ -139,7 +139,7 @@ class A2uiSurfacesStateHolderTest {
             )
             advanceUntilIdle()
 
-            assertTrue(stateHolder.surfaces.value.isEmpty())
+            assertTrue(stateHolder.a2uiByMessageId.value.isEmpty())
         }
 
     @Test
@@ -151,9 +151,9 @@ class A2uiSurfacesStateHolderTest {
             advanceUntilIdle()
 
             // The valid payload of the message is still shown.
-            val content = stateHolder.surfaces.value.getValue("m1")
-            assertEquals(listOf("contacts"), content.surfaces.map { it.id })
-            assertEquals(listOf("VALIDATION_FAILED"), content.errors.map { it.code })
+            val a2ui = stateHolder.a2uiByMessageId.value.getValue("m1")
+            assertEquals(listOf("contacts"), a2ui.surfaces.map { it.id })
+            assertEquals(listOf("VALIDATION_FAILED"), a2ui.errors.map { it.code })
         }
 
     @Test
@@ -164,9 +164,9 @@ class A2uiSurfacesStateHolderTest {
             stateHolder.setMessages(listOf(message("m1", surfacePayload("s", catalogId = "https://example.com/unknown.json"))))
             advanceUntilIdle()
 
-            val content = stateHolder.surfaces.value.getValue("m1")
-            assertEquals(emptyList<String>(), content.surfaces.map { it.id })
-            assertTrue(content.errors.any { "Catalog with ID 'https://example.com/unknown.json' not found" in it.message })
+            val a2ui = stateHolder.a2uiByMessageId.value.getValue("m1")
+            assertEquals(emptyList<String>(), a2ui.surfaces.map { it.id })
+            assertTrue(a2ui.errors.any { "Catalog with ID 'https://example.com/unknown.json' not found" in it.message })
         }
 
     @Test
@@ -178,7 +178,7 @@ class A2uiSurfacesStateHolderTest {
             stateHolder.setMessages(listOf(message("m1", surfacePayload("contacts"))))
             advanceUntilIdle()
 
-            assertFalse("m1" in stateHolder.surfaces.value)
+            assertFalse("m1" in stateHolder.a2uiByMessageId.value)
         }
 
     private fun message(
