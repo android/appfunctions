@@ -268,7 +268,7 @@ class AppFunctionInstrumentationTest {
                 ChatAppFunctionService.FUNCTION_ID_LIST_CONTACTS,
                 AppFunctionData.Builder(
                     listContactsFunctionMetadata.parameters,
-                    listContactsFunctionMetadata.components,
+                    listContactsFunctionMetadata.packageMetadata.components,
                 ).build(),
             )
 
