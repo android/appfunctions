@@ -132,6 +132,19 @@
     <string name="agent_demo_confirm_action">Yes, go ahead</string>
     <string name="agent_demo_action_expired">Done</string>
     <string name="agent_demo_action_confirmation_needed">I can perform this action for you. Should I proceed?</string>
+    <!-- Toast shown when the user taps an A2UI button whose action is an event, which the agent doesn't handle yet. %1$s is the event name from the AppFunction's payload, e.g. "call". -->
+    <string name="agent_demo_a2ui_event_not_supported">A2UI events aren\'t supported yet (%1$s)</string>
+    <!-- Shown under a reply when an app returned A2UI that the agent couldn't render, followed by the errors that it caused. -->
+    <string name="agent_demo_a2ui_errors">The app returned UI that couldn\'t be shown:</string>
+    <!-- Shown after the first errors of A2UI that couldn't be rendered. %d is the number of other errors. -->
+    <plurals name="agent_demo_a2ui_more_errors">
+        <item quantity="one">and %d more error</item>
+        <item quantity="other">and %d more errors</item>
+    </plurals>
+    <!-- Shown in an A2UI surface in place of a video, which the agent can't play. -->
+    <string name="agent_demo_a2ui_video_not_supported">This video can\'t be played in the chat</string>
+    <!-- Shown in an A2UI surface in place of an audio player, which the agent can't play. -->
+    <string name="agent_demo_a2ui_audio_not_supported">This audio can\'t be played in the chat</string>
     <string name="agent_demo_live_start">Start Live Voice Session</string>
     <string name="agent_demo_live_stop">End Live Voice Session</string>
     <string name="agent_demo_live_active_placeholder">Live voice session active…</string>

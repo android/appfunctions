@@ -21,6 +21,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.icu.text.ListFormatter
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -142,6 +143,8 @@ import com.example.appfunctions.agent.data.db.entities.MessageRole
 import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 import com.example.appfunctions.agent.domain.AgentStatus
 import com.example.appfunctions.agent.domain.appfunction.AppInfo
+import com.example.appfunctions.agent.ui.a2ui.A2uiSurfaces
+import com.example.appfunctions.agent.ui.a2ui.MessageA2ui
 import com.example.appfunctions.agent.ui.screens.debugging.LazyExposedDropdownMenu
 import com.example.appfunctions.agent.ui.screens.main.StatusWarningDialog
 import com.example.appfunctions.agent.ui.theme.AppFunctionsAgentTheme
@@ -154,6 +157,7 @@ import kotlinx.coroutines.launch
 fun AgentDemoScreen(viewModel: AgentDemoViewModel = hiltViewModel()) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val activity = LocalActivity.current
+    val context = LocalContext.current
 
     val audioPermissionLauncher =
         rememberLauncherForActivityResult(
@@ -186,6 +190,19 @@ fun AgentDemoScreen(viewModel: AgentDemoViewModel = hiltViewModel()) {
                 viewModel.onEvent(AgentUiEvent.OnLiveSessionLaunchResult(isLaunched))
             }
             else -> Unit
+        }
+    }
+
+    val unsupportedA2uiEvent = (uiState as? AgentUiState.Loaded)?.unsupportedA2uiEvent
+    LaunchedEffect(unsupportedA2uiEvent) {
+        if (unsupportedA2uiEvent != null) {
+            Toast
+                .makeText(
+                    context,
+                    context.getString(R.string.agent_demo_a2ui_event_not_supported, unsupportedA2uiEvent),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            viewModel.onEvent(AgentUiEvent.OnUnsupportedA2uiEventShown)
         }
     }
 
@@ -514,6 +531,7 @@ fun AgentDemoLoadedScreen(
                                     message.pendingIntentId in uiState.activePendingActionIds,
                                 installedApps = uiState.installedApps,
                                 onConfirmAction = { onEvent(AgentUiEvent.OnConfirmAction(it)) },
+                                a2ui = uiState.a2uiByMessageId[message.messageId] ?: MessageA2ui(),
                             )
                         }
                     }
@@ -866,6 +884,7 @@ fun MessageBubble(
     isValidAction: Boolean,
     installedApps: List<AppInfo>,
     onConfirmAction: (String) -> Unit,
+    a2ui: MessageA2ui = MessageA2ui(),
 ) {
     val alignment = if (message.role == MessageRole.USER) Alignment.End else Alignment.Start
     val isError = message.processingStatus == MessageProcessingStatus.FAILED
@@ -1055,6 +1074,13 @@ fun MessageBubble(
                         contentScale = ContentScale.Crop,
                     )
                 }
+            }
+            if (!a2ui.isEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                A2uiSurfaces(
+                    a2ui = a2ui,
+                    modifier = Modifier.fillMaxWidth(0.85f),
+                )
             }
         }
     }

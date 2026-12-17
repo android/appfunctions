@@ -21,6 +21,7 @@ import com.example.appfunctions.agent.data.db.entities.ThreadEntity
 import com.example.appfunctions.agent.domain.AgentStatus
 import com.example.appfunctions.agent.domain.LiveAgentStatus
 import com.example.appfunctions.agent.domain.appfunction.AppInfo
+import com.example.appfunctions.agent.ui.a2ui.MessageA2ui
 
 /** Represents the UI state for the Agent Demo screen. */
 sealed class AgentUiState {
@@ -40,6 +41,13 @@ sealed class AgentUiState {
         val availableModels: List<LlmModel> = emptyList(),
         /** The model for new threads among [availableModels], as its provider resolves it. */
         val defaultModel: LlmModel? = null,
+        /** What the A2UI attachments of [messages] show, by message ID. */
+        val a2uiByMessageId: Map<String, MessageA2ui> = emptyMap(),
+        /**
+         * The name of an event that the user triggered in an A2UI surface, which the agent doesn't
+         * handle yet, to tell them about until [AgentUiEvent.OnUnsupportedA2uiEventShown].
+         */
+        val unsupportedA2uiEvent: String? = null,
     ) : AgentUiState() {
         /**
          * The model for a new thread: the current thread's model while [availableModels] offers it,
@@ -102,4 +110,7 @@ sealed class AgentUiEvent {
     data object OnAssistantSettingsUnavailable : AgentUiEvent()
 
     data object OnDismissLiveSetupPrompt : AgentUiEvent()
+
+    /** The user was told that the agent doesn't handle [AgentUiState.Loaded.unsupportedA2uiEvent]. */
+    data object OnUnsupportedA2uiEventShown : AgentUiEvent()
 }

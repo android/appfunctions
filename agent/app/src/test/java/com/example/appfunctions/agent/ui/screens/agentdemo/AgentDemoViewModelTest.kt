@@ -15,11 +15,14 @@
  */
 package com.example.appfunctions.agent.ui.screens.agentdemo
 
+import androidx.a2ui.model.protocol.A2uiClientErrorMessage
+import androidx.a2ui.model.protocol.A2uiClientEventMessage
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import com.example.appfunctions.agent.data.LlmModel
 import com.example.appfunctions.agent.data.LlmProviderName
 import com.example.appfunctions.agent.data.SettingsRepository
+import com.example.appfunctions.agent.data.db.entities.MessageAttachment
 import com.example.appfunctions.agent.data.db.entities.MessageEntity
 import com.example.appfunctions.agent.data.db.entities.MessageProcessingStatus
 import com.example.appfunctions.agent.data.db.entities.MessageRole
@@ -43,6 +46,10 @@ import com.example.appfunctions.agent.domain.live.CheckVoiceServiceActiveUseCase
 import com.example.appfunctions.agent.domain.pendingintent.ConsumePendingIntentUseCase
 import com.example.appfunctions.agent.domain.pendingintent.LaunchPendingIntentUseCase
 import com.example.appfunctions.agent.domain.pendingintent.ObserveActivePendingIntentsUseCase
+import com.example.appfunctions.agent.ui.a2ui.A2uiSurfacesStateHolder
+import com.example.appfunctions.agent.ui.a2ui.FakeA2uiMessageProcessor
+import com.example.appfunctions.agent.ui.a2ui.FakeA2uiSurfaceModel
+import com.example.appfunctions.agent.ui.a2ui.MessageA2ui
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -99,6 +106,7 @@ class AgentDemoViewModelTest {
     private val activeLiveSessionFlow = MutableStateFlow<ActiveLiveSession?>(null)
     private val messagesFlow = MutableStateFlow<List<MessageEntity>>(emptyList())
     private val activePendingActionIdsFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val a2uiProcessors = mutableListOf<FakeA2uiMessageProcessor>()
 
     @Before
     fun setUp() {
@@ -168,6 +176,12 @@ class AgentDemoViewModelTest {
             consumePendingIntentUseCase,
             getInstalledAppsUseCase,
             getAppFunctionsUseCase,
+            A2uiSurfacesStateHolder(
+                newProcessor = { FakeA2uiMessageProcessor().also(a2uiProcessors::add) },
+                parser = FakeA2uiMessageProcessor.PARSER,
+                mainDispatcher = testDispatcher,
+                processingDispatcher = testDispatcher,
+            ),
         ).also { viewModelStore.put("AgentDemoViewModel", it) }
 
     @Test
@@ -558,4 +572,96 @@ class AgentDemoViewModelTest {
             assertEquals(testModelPro, loadedState.defaultModel)
             assertEquals(testModelPro, loadedState.newThreadModel)
         }
+
+    @Test
+    fun `uiState shows the A2UI surfaces of the messages of the current thread`() =
+        runTest {
+            threadsFlow.value = listOf(ThreadEntity("thread-1", System.currentTimeMillis(), testModelPro, null))
+            viewModel = createViewModel()
+
+            messagesFlow.value =
+                listOf(
+                    assistantMessage("msg-1", a2uiPayloads = listOf("contacts")),
+                    assistantMessage("msg-2", a2uiPayloads = emptyList()),
+                )
+
+            assertEquals(
+                mapOf("msg-1" to MessageA2ui(attachmentSurfaces = listOf(listOf(FakeA2uiSurfaceModel("contacts"))))),
+                (viewModel.uiState.value as AgentUiState.Loaded).a2uiByMessageId,
+            )
+        }
+
+    @Test
+    fun `uiState shows the errors of A2UI payloads that couldn't be rendered`() =
+        runTest {
+            threadsFlow.value = listOf(ThreadEntity("thread-1", System.currentTimeMillis(), testModelPro, null))
+            viewModel = createViewModel()
+            messagesFlow.value = listOf(assistantMessage("msg-1", a2uiPayloads = listOf("contacts", "groups")))
+            val error = A2uiClientErrorMessage(code = "RUNTIME_ERROR", surfaceId = "groups", message = "Catalog not found.")
+
+            a2uiProcessors[1].processError(error)
+
+            assertEquals(
+                MessageA2ui(
+                    attachmentSurfaces = listOf(listOf(FakeA2uiSurfaceModel("contacts")), listOf(FakeA2uiSurfaceModel("groups"))),
+                    errors = listOf(error),
+                ),
+                (viewModel.uiState.value as AgentUiState.Loaded).a2uiByMessageId["msg-1"],
+            )
+        }
+
+    @Test
+    fun `selecting another thread disposes of the A2UI surfaces of the previous one`() =
+        runTest {
+            threadsFlow.value =
+                listOf(
+                    ThreadEntity("thread-1", System.currentTimeMillis(), testModelPro, null),
+                    ThreadEntity("thread-2", System.currentTimeMillis(), testModelPro, null),
+                )
+            val thread2Messages = MutableStateFlow(listOf(assistantMessage("msg-2", a2uiPayloads = listOf("groups"))))
+            every { getChatHistoryUseCase("thread-2") } returns thread2Messages
+            viewModel = createViewModel()
+            messagesFlow.value = listOf(assistantMessage("msg-1", a2uiPayloads = listOf("contacts")))
+
+            viewModel.onEvent(AgentUiEvent.OnThreadSelected("thread-2"))
+
+            assertEquals(
+                mapOf("msg-2" to MessageA2ui(attachmentSurfaces = listOf(listOf(FakeA2uiSurfaceModel("groups"))))),
+                (viewModel.uiState.value as AgentUiState.Loaded).a2uiByMessageId,
+            )
+        }
+
+    @Test
+    fun `an A2UI event is unsupported until the user is told about it`() =
+        runTest {
+            threadsFlow.value = listOf(ThreadEntity("thread-1", System.currentTimeMillis(), testModelPro, null))
+            viewModel = createViewModel()
+            messagesFlow.value = listOf(assistantMessage("msg-1", a2uiPayloads = listOf("contacts")))
+
+            a2uiProcessors.single().sendEvent(
+                A2uiClientEventMessage(type = "call", surfaceId = "contacts", componentId = "call_button", timestamp = 0),
+            )
+
+            assertEquals("call", (viewModel.uiState.value as AgentUiState.Loaded).unsupportedA2uiEvent)
+
+            viewModel.onEvent(AgentUiEvent.OnUnsupportedA2uiEventShown)
+
+            assertNull((viewModel.uiState.value as AgentUiState.Loaded).unsupportedA2uiEvent)
+        }
+
+    private fun assistantMessage(
+        messageId: String,
+        a2uiPayloads: List<String>,
+    ) = MessageEntity(
+        messageId = messageId,
+        threadId = "thread-1",
+        role = MessageRole.ASSISTANT,
+        textContent = "Here you go.",
+        timestamp = System.currentTimeMillis(),
+        processingStatus = MessageProcessingStatus.PROCESSED,
+        attachments =
+            a2uiPayloads.map { payload ->
+                MessageAttachment(uri = "", mimeType = MessageAttachment.A2UI_MIME_TYPE, content = payload)
+            },
+    )
 }
