@@ -586,7 +586,7 @@ class AgentDemoViewModelTest {
                 )
 
             assertEquals(
-                mapOf("msg-1" to MessageA2ui(surfaces = listOf(FakeA2uiSurfaceModel("contacts")))),
+                mapOf("msg-1" to MessageA2ui(attachmentSurfaces = listOf(listOf(FakeA2uiSurfaceModel("contacts"))))),
                 (viewModel.uiState.value as AgentUiState.Loaded).a2uiByMessageId,
             )
         }
@@ -603,7 +603,7 @@ class AgentDemoViewModelTest {
 
             assertEquals(
                 MessageA2ui(
-                    surfaces = listOf(FakeA2uiSurfaceModel("contacts"), FakeA2uiSurfaceModel("groups")),
+                    attachmentSurfaces = listOf(listOf(FakeA2uiSurfaceModel("contacts")), listOf(FakeA2uiSurfaceModel("groups"))),
                     errors = listOf(error),
                 ),
                 (viewModel.uiState.value as AgentUiState.Loaded).a2uiByMessageId["msg-1"],
@@ -626,7 +626,7 @@ class AgentDemoViewModelTest {
             viewModel.onEvent(AgentUiEvent.OnThreadSelected("thread-2"))
 
             assertEquals(
-                mapOf("msg-2" to MessageA2ui(surfaces = listOf(FakeA2uiSurfaceModel("groups")))),
+                mapOf("msg-2" to MessageA2ui(attachmentSurfaces = listOf(listOf(FakeA2uiSurfaceModel("groups"))))),
                 (viewModel.uiState.value as AgentUiState.Loaded).a2uiByMessageId,
             )
         }

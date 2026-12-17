@@ -50,15 +50,17 @@ fun A2uiSurfaces(
     a2ui: MessageA2ui,
     modifier: Modifier = Modifier,
 ) {
-    if (a2ui.surfaces.isEmpty() && a2ui.errors.isEmpty()) {
+    if (a2ui.isEmpty()) {
         return
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        a2ui.surfaces.forEach { surface ->
-            // Keyed by instance: the payloads of a message can use the same surface IDs.
-            key(surface) {
-                // The chat is a LazyColumn, and a List in a surface can't be measured with unbounded height.
-                A2uiSurface(surfaceModel = surface, modifier = Modifier.heightIn(max = MAX_SURFACE_HEIGHT))
+        a2ui.attachmentSurfaces.forEachIndexed { attachment, surfaces ->
+            surfaces.forEach { surface ->
+                // Surface IDs are only unique within an attachment.
+                key(attachment, surface.id) {
+                    // The chat is a LazyColumn, and a List in a surface can't be measured with unbounded height.
+                    A2uiSurface(surfaceModel = surface, modifier = Modifier.heightIn(max = MAX_SURFACE_HEIGHT))
+                }
             }
         }
         if (a2ui.errors.isNotEmpty()) {
@@ -101,6 +103,27 @@ fun A2uiErrors(
                 }
             }
         }
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun A2uiSurfacesPreview() {
+    AppFunctionsAgentTheme {
+        // Surfaces are created by an A2uiMessageProcessor, which processes payloads asynchronously.
+        A2uiSurfaces(
+            a2ui =
+                MessageA2ui(
+                    errors =
+                        (1..5).map { error ->
+                            A2uiClientErrorMessage(
+                                code = "RUNTIME_ERROR",
+                                surfaceId = "contacts",
+                                message = "Error $error of the contacts surface.",
+                            )
+                        },
+                ),
+        )
     }
 }
 

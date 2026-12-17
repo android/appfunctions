@@ -83,12 +83,12 @@ class A2uiSurfacesTest {
                 },
             ).around(composeRule)
 
-    /** Shows the surfaces of [payload] like the chat does for an A2UI attachment of a message. */
+    /** Shows the surfaces of [payloads] like the chat does for the A2UI attachments of a message. */
     private fun render(
-        payload: String,
+        vararg payloads: String,
         content: @Composable (@Composable () -> Unit) -> Unit = { it() },
     ) {
-        stateHolder.setMessages(listOf(message(payload)))
+        stateHolder.setMessages(listOf(message(*payloads)))
         composeRule.setContent {
             val surfaces by stateHolder.a2uiByMessageId.collectAsState()
             content { A2uiSurfaces(a2ui = surfaces[MESSAGE_ID] ?: MessageA2ui()) }
@@ -176,13 +176,27 @@ class A2uiSurfacesTest {
     }
 
     @Test
+    fun payloadsWithTheSameSurfaceId_areAllShown() {
+        // Like two calls to a function that always uses the same surface ID.
+        render(textSurface("preview", "First call"), textSurface("preview", "Second call"))
+
+        waitForText("First call")
+        waitForText("Second call")
+    }
+
+    @Test
     fun noSurfacesOrErrors_takeNoSpace() {
-        composeRule.setContent { A2uiSurfaces(a2ui = MessageA2ui(), modifier = Modifier.testTag("surfaces")) }
+        var a2ui by mutableStateOf(MessageA2ui())
+        composeRule.setContent { A2uiSurfaces(a2ui = a2ui, modifier = Modifier.testTag("surfaces")) }
+        composeRule.onNodeWithTag("surfaces").assertDoesNotExist()
+
+        // An attachment whose surfaces aren't created yet.
+        a2ui = MessageA2ui(attachmentSurfaces = listOf(emptyList()))
 
         composeRule.onNodeWithTag("surfaces").assertDoesNotExist()
     }
 
-    private fun message(payload: String) =
+    private fun message(vararg payloads: String) =
         MessageEntity(
             messageId = MESSAGE_ID,
             threadId = "thread",
@@ -190,7 +204,10 @@ class A2uiSurfacesTest {
             textContent = "",
             timestamp = 0,
             processingStatus = MessageProcessingStatus.PROCESSED,
-            attachments = listOf(MessageAttachment(uri = "", mimeType = MessageAttachment.A2UI_MIME_TYPE, content = payload)),
+            attachments =
+                payloads.map { payload ->
+                    MessageAttachment(uri = "", mimeType = MessageAttachment.A2UI_MIME_TYPE, content = payload)
+                },
         )
 
     private companion object {
@@ -239,6 +256,19 @@ class A2uiSurfacesTest {
                 {"id": "root", "component": "List", "direction": "vertical", "children": ["a", "b"]},
                 {"id": "a", "component": "Text", "text": "Item A"},
                 {"id": "b", "component": "Text", "text": "Item B"}
+              ]}}
+            ]
+            """.trimIndent()
+
+        /** A surface that shows [text]. */
+        fun textSurface(
+            surfaceId: String,
+            text: String,
+        ) = """
+            [
+              {"version": "v0.9", "createSurface": {"surfaceId": "$surfaceId", "catalogId": "$BASIC_CATALOG"}},
+              {"version": "v0.9", "updateComponents": {"surfaceId": "$surfaceId", "components": [
+                {"id": "root", "component": "Text", "text": "$text"}
               ]}}
             ]
             """.trimIndent()

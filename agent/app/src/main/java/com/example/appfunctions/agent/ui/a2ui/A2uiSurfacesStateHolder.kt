@@ -76,7 +76,7 @@ class A2uiSurfacesStateHolder
         private val processingJobs = mutableMapOf<String, List<Job>>()
 
         /** What each A2UI attachment shows, by message ID. Only accessed on the main thread. */
-        private val attachments = mutableMapOf<String, MutableList<MessageA2ui>>()
+        private val attachments = mutableMapOf<String, MutableList<AttachmentA2ui>>()
         private val _a2uiByMessageId = MutableStateFlow<Map<String, MessageA2ui>>(emptyMap())
         private val _events = MutableSharedFlow<A2uiClientEventMessage>(extraBufferCapacity = EVENT_BUFFER_CAPACITY)
 
@@ -110,7 +110,7 @@ class A2uiSurfacesStateHolder
             }
             for ((messageId, payloads) in payloadsByMessageId) {
                 if (messageId !in processingJobs) {
-                    attachments[messageId] = MutableList(payloads.size) { MessageA2ui() }
+                    attachments[messageId] = MutableList(payloads.size) { AttachmentA2ui() }
                     processingJobs[messageId] =
                         payloads.mapIndexed { index, payload -> process(messageId, index, payload) }
                 }
@@ -156,13 +156,13 @@ class A2uiSurfacesStateHolder
         private fun updateAttachment(
             messageId: String,
             index: Int,
-            transform: (MessageA2ui) -> MessageA2ui,
+            transform: (AttachmentA2ui) -> AttachmentA2ui,
         ) {
             val messageAttachments = attachments[messageId] ?: return
             messageAttachments[index] = transform(messageAttachments[index])
             val message =
                 MessageA2ui(
-                    surfaces = messageAttachments.flatMap { it.surfaces },
+                    attachmentSurfaces = messageAttachments.map { it.surfaces },
                     errors = messageAttachments.flatMap { it.errors },
                 )
             _a2uiByMessageId.update { it + (messageId to message) }
@@ -180,6 +180,12 @@ class A2uiSurfacesStateHolder
             return messages?.map { it.toString() } ?: listOf(payload)
         }
 
+        /** What an A2UI attachment shows: its surfaces, and the errors that it reported. */
+        private data class AttachmentA2ui(
+            val surfaces: List<A2uiSurfaceModel> = emptyList(),
+            val errors: List<A2uiClientErrorMessage> = emptyList(),
+        )
+
         private companion object {
             const val EVENT_BUFFER_CAPACITY = 16
         }
@@ -188,11 +194,15 @@ class A2uiSurfacesStateHolder
 /**
  * What the A2UI attachments of a message show.
  *
- * @property surfaces The surfaces of the attachments, in the order of the attachments.
+ * @property attachmentSurfaces The surfaces of each attachment, in the order of the attachments. The
+ *   surfaces of an attachment have unique IDs, but different attachments can use the same ones.
  * @property errors The errors that the attachments reported, e.g. for an invalid payload, to tell the
  *   user why something they were promised isn't shown.
  */
 data class MessageA2ui(
-    val surfaces: List<A2uiSurfaceModel> = emptyList(),
+    val attachmentSurfaces: List<List<A2uiSurfaceModel>> = emptyList(),
     val errors: List<A2uiClientErrorMessage> = emptyList(),
-)
+) {
+    /** Returns whether the attachments show nothing: neither a surface nor an error. */
+    fun isEmpty(): Boolean = errors.isEmpty() && attachmentSurfaces.all { it.isEmpty() }
+}

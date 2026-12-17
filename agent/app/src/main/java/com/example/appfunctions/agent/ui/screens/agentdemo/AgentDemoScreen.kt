@@ -1075,7 +1075,7 @@ fun MessageBubble(
                     )
                 }
             }
-            if (a2ui.surfaces.isNotEmpty() || a2ui.errors.isNotEmpty()) {
+            if (!a2ui.isEmpty()) {
                 Spacer(modifier = Modifier.height(6.dp))
                 A2uiSurfaces(
                     a2ui = a2ui,

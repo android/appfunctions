@@ -34,7 +34,7 @@ annotation class RenderableA2uiCatalogIds
 
 /**
  * Use case to take the A2UI payloads that the chat can render out of a function result, so that the
- * user sees them as UI and the model doesn't spend tokens on them.
+ * user sees them as UI, and the model doesn't spend tokens on them or repeat what they show.
  *
  * A2UI payloads are the `resources` of an `AppFunctionResourceContainer` result with the
  * [A2UI_MIME_TYPE] MIME type. Their `content` is a JSON array of A2UI messages, or a single message.
@@ -105,8 +105,14 @@ class ExtractA2uiResourcesUseCase
             }
 
         companion object {
-            /** Replaces the `content` of the A2UI payloads in the result that the model gets. */
-            const val SHOWN_TO_USER = "[Rendered to the user]"
+            /**
+             * Replaces the `content` of the A2UI payloads in the result that the model gets. The model
+             * doesn't see what the UI shows, so it's told that the UI shows the data of the result:
+             * otherwise it repeats that data in its reply, e.g. it lists the contacts that the user sees.
+             */
+            const val SHOWN_TO_USER =
+                "[Rendered to the user as UI that shows the data of this result. The user already sees it, so don't " +
+                    "repeat or list that data in your reply; briefly refer to the UI instead.]"
 
             private const val KEY_RESOURCES = "resources"
             private const val KEY_MIME_TYPE = "mimeType"

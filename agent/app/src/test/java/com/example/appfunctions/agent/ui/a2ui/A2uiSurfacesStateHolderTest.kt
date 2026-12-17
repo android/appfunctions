@@ -77,8 +77,8 @@ class A2uiSurfacesStateHolderTest {
             advanceUntilIdle()
 
             assertEquals(
-                mapOf("m1" to listOf("contacts", "favorites"), "m2" to listOf("groups")),
-                stateHolder.a2uiByMessageId.value.mapValues { (_, a2ui) -> a2ui.surfaces.map { it.id } },
+                mapOf("m1" to listOf(listOf("contacts"), listOf("favorites")), "m2" to listOf(listOf("groups"))),
+                stateHolder.a2uiByMessageId.value.mapValues { (_, a2ui) -> a2ui.surfaceIds() },
             )
         }
 
@@ -92,7 +92,7 @@ class A2uiSurfacesStateHolderTest {
             advanceUntilIdle()
 
             val a2ui = stateHolder.a2uiByMessageId.value.getValue("m1")
-            assertEquals(listOf("preview", "preview"), a2ui.surfaces.map { it.id })
+            assertEquals(listOf(listOf("preview"), listOf("preview")), a2ui.surfaceIds())
             assertEquals(emptyList<A2uiClientErrorMessage>(), a2ui.errors)
         }
 
@@ -103,13 +103,13 @@ class A2uiSurfacesStateHolderTest {
             val message = message("m1", surfacePayload("contacts"))
             stateHolder.setMessages(listOf(message))
             advanceUntilIdle()
-            val surface = stateHolder.a2uiByMessageId.value.getValue("m1").surfaces.single()
+            val surface = stateHolder.a2uiByMessageId.value.getValue("m1").attachmentSurfaces.single().single()
 
             // A new message arrives in the thread.
             stateHolder.setMessages(listOf(message, message("m2", surfacePayload("groups"))))
             advanceUntilIdle()
 
-            assertSame(surface, stateHolder.a2uiByMessageId.value.getValue("m1").surfaces.single())
+            assertSame(surface, stateHolder.a2uiByMessageId.value.getValue("m1").attachmentSurfaces.single().single())
         }
 
     @Test
@@ -152,7 +152,7 @@ class A2uiSurfacesStateHolderTest {
 
             // The valid payload of the message is still shown.
             val a2ui = stateHolder.a2uiByMessageId.value.getValue("m1")
-            assertEquals(listOf("contacts"), a2ui.surfaces.map { it.id })
+            assertEquals(listOf(listOf("contacts"), emptyList()), a2ui.surfaceIds())
             assertEquals(listOf("VALIDATION_FAILED"), a2ui.errors.map { it.code })
         }
 
@@ -165,7 +165,7 @@ class A2uiSurfacesStateHolderTest {
             advanceUntilIdle()
 
             val a2ui = stateHolder.a2uiByMessageId.value.getValue("m1")
-            assertEquals(emptyList<String>(), a2ui.surfaces.map { it.id })
+            assertEquals(listOf(emptyList<String>()), a2ui.surfaceIds())
             assertTrue(a2ui.errors.any { "Catalog with ID 'https://example.com/unknown.json' not found" in it.message })
         }
 
@@ -180,6 +180,9 @@ class A2uiSurfacesStateHolderTest {
 
             assertFalse("m1" in stateHolder.a2uiByMessageId.value)
         }
+
+    /** The IDs of the surfaces of each attachment. */
+    private fun MessageA2ui.surfaceIds() = attachmentSurfaces.map { surfaces -> surfaces.map { it.id } }
 
     private fun message(
         messageId: String,

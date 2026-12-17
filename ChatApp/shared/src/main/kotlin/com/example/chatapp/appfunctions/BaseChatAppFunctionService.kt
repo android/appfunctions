@@ -147,7 +147,7 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
                 listOf(
                     AppFunctionTextResource(
                         mimeType = "application/a2ui+json",
-                        content = buildContactListA2ui(recipients, groups),
+                        content = buildContactListA2ui(resources, recipients, groups),
                     ),
                 ),
         )

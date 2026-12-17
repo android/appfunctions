@@ -15,11 +15,13 @@
  */
 package com.example.chatapp.appfunctions
 
+import android.content.res.Resources
 import android.net.Uri
 import androidx.appfunctions.AppFunctionResourceContainer
 import androidx.appfunctions.AppFunctionSerializable
 import androidx.appfunctions.AppFunctionTextResource
 import androidx.appfunctions.ExperimentalAppFunctionsApi
+import com.example.chatapp.shared.R
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -118,26 +120,31 @@ private const val A2UI_BASIC_CATALOG_ID = "https://a2ui.org/specification/v0_9/c
 /**
  * Builds the A2UI messages for a list of contact cards, using the Basic Catalog: one Card per
  * contact (icon, name, and email or group members) with an "Open chat" button that opens the chat
- * in ChatApp.
+ * in ChatApp. The text of the list is taken from [resources], in the user's language.
  */
 internal fun buildContactListA2ui(
+    resources: Resources,
     recipients: List<Recipient>,
     groups: List<ChatGroup>,
 ): String {
     val contacts =
         recipients.map { Triple(it.id, it.name, it.email) } +
-            groups.map { group -> Triple(group.id, group.name, "Group: ${group.recipients.joinToString { it.name }}") }
+            groups.map { group ->
+                val members = group.recipients.joinToString { it.name }
+                Triple(group.id, group.name, resources.getString(R.string.contact_list_group_members, members))
+            }
     val components =
         listOf(
             column("root", listOf("title") + contacts.map { "contact_${it.first}" }),
-            text("title", "Contacts", variant = "h4"),
-        ) + contacts.flatMap { (id, name, subtitle) -> contactCard(id, name, subtitle) }
+            text("title", resources.getString(R.string.contact_list_title), variant = "h4"),
+        ) + contacts.flatMap { (id, name, subtitle) -> contactCard(resources, id, name, subtitle) }
     // Surface IDs must be unique within a conversation, and this function can be called many times.
     return a2uiSurface("contacts_${UUID.randomUUID()}", components)
 }
 
 /** A Card with an icon, the contact's name and subtitle, and an "Open chat" button. */
 private fun contactCard(
+    resources: Resources,
     id: String,
     name: String,
     subtitle: String,
@@ -154,8 +161,8 @@ private fun contactCard(
         // openUrl runs on the device, in the renderer, so opening the chat doesn't start another
         // agent turn.
         button("${card}_open", child = "${card}_openLabel", action = openUrl(buildChatUri(id)))
-            .put("accessibility", JSONObject().put("label", "Open chat with $name")),
-        text("${card}_openLabel", "Open chat"),
+            .put("accessibility", JSONObject().put("label", resources.getString(R.string.contact_list_open_chat_with, name))),
+        text("${card}_openLabel", resources.getString(R.string.contact_list_open_chat)),
     )
 }
 
