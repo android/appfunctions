@@ -18,21 +18,32 @@ package com.example.chatapp.appfunctions
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
+import android.os.PersistableBundle
 import androidx.annotation.RequiresApi
 import androidx.appfunctions.AppFunctionAppUnknownException
+import androidx.appfunctions.AppFunctionCancelledException
 import androidx.appfunctions.AppFunctionDeclaration
+import androidx.appfunctions.AppFunctionDeniedException
 import androidx.appfunctions.AppFunctionElementNotFoundException
+import androidx.appfunctions.AppFunctionElicitationRequest
+import androidx.appfunctions.AppFunctionElicitationResponse
+import androidx.appfunctions.AppFunctionInputRequiredException
 import androidx.appfunctions.AppFunctionInvalidArgumentException
+import androidx.appfunctions.AppFunctionNotSupportedException
 import androidx.appfunctions.AppFunctionService
 import androidx.appfunctions.AppFunctionServiceEntryPoint
 import androidx.appfunctions.AppFunctionStringValueConstraint
 import androidx.appfunctions.AppFunctionTextResource
+import androidx.appfunctions.ExecuteAppFunctionRequest
 import androidx.appfunctions.ExperimentalAppFunctionsApi
+import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
 import com.example.chatapp.data.CallManager
 import com.example.chatapp.data.DisplayMessage
 import com.example.chatapp.data.MessageRepository
+import com.example.chatapp.data.PendingConfirmationRepository
 import com.example.chatapp.data.RecipientsRepository
 import com.example.chatapp.data.WallpaperRepository
+import com.example.chatapp.shared.R
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
@@ -57,6 +68,8 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
     @Inject lateinit var callManager: CallManager
 
     @Inject lateinit var wallpaperRepository: WallpaperRepository
+
+    @Inject lateinit var pendingConfirmationRepository: PendingConfirmationRepository
 
     /**
      * Search for message recipients or chat groups by name or email.
@@ -278,6 +291,252 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
     }
 
     /**
+     * Create a new chat group with the specified name and members.
+     * Pass contact names or email addresses directly in [memberNames] without calling "searchContacts" first.
+     *
+     * @param groupName The display name for the new chat group. Cannot be empty or blank.
+     * @param memberNames List of contact names or email addresses to add to the group. Cannot be empty.
+     * @return The newly created [ChatGroup].
+     * @throws AppFunctionInvalidArgumentException If groupName is blank, memberNames is empty, or any member name is blank.
+     * @throws AppFunctionElementNotFoundException If any name in memberNames does not match an existing contact.
+     */
+    @OptIn(ExperimentalAppFunctionsApi::class)
+    @AppFunctionDeclaration(isDescribedByKDoc = true)
+    suspend fun createGroup(
+        request: ExecuteAppFunctionRequest,
+        groupName: String,
+        memberNames: List<String>,
+    ): ChatGroup {
+        if (groupName.isBlank()) {
+            throw AppFunctionInvalidArgumentException("Group name cannot be empty")
+        }
+        if (memberNames.isEmpty() || memberNames.any { it.isBlank() }) {
+            throw AppFunctionInvalidArgumentException("Member names cannot be empty")
+        }
+
+        val state = request.requestState
+        if (state != null) {
+            val resolvedIds =
+                state.getStringArray(STATE_KEY_RESOLVED_IDS)?.toMutableList() ?: mutableListOf()
+            val ambiguousQueries =
+                state.getStringArray(STATE_KEY_AMBIGUOUS_QUERIES)?.toList() ?: emptyList()
+
+            ambiguousQueries.forEachIndexed { index, query ->
+                val formResponse =
+                    request.inputResponses[disambiguateMemberKey(index)]
+                        as? AppFunctionElicitationResponse.FormData
+                        ?: throw AppFunctionInvalidArgumentException(
+                            "Missing contact selection for \"$query\".",
+                        )
+                val selectedOption =
+                    formResponse.data.getString(
+                        AppFunctionElicitationResponse.FormData.PROPERTY_ELICITATION_VALUE,
+                    )
+                val candidates = recipientsRepository.findRecipientsByQuery(query)
+                val matched =
+                    candidates.singleOrNull { formatContactOption(it) == selectedOption }
+                        ?: throw AppFunctionInvalidArgumentException(
+                            "Invalid contact selection \"$selectedOption\" for \"$query\".",
+                        )
+                resolvedIds.add(matched.id)
+            }
+
+            return recipientsRepository.createGroup(
+                name = groupName.trim(),
+                recipientIds = resolvedIds.distinct(),
+            )
+        }
+
+        val resolvedIds = mutableListOf<String>()
+        val ambiguous = mutableListOf<Pair<String, List<Recipient>>>()
+        for (query in memberNames) {
+            val matches = recipientsRepository.findRecipientsByQuery(query)
+            when {
+                matches.isEmpty() -> {
+                    throw AppFunctionElementNotFoundException("No contact found matching: $query")
+                }
+                matches.size == 1 -> {
+                    resolvedIds.add(matches.single().id)
+                }
+                else -> {
+                    ambiguous.add(query to matches)
+                }
+            }
+        }
+
+        if (ambiguous.isEmpty()) {
+            return recipientsRepository.createGroup(
+                name = groupName.trim(),
+                recipientIds = resolvedIds.distinct(),
+            )
+        }
+
+        val inputRequests =
+            ambiguous.mapIndexed { index, (query, matches) ->
+                disambiguateMemberKey(index) to
+                    AppFunctionElicitationRequest.Form(
+                        instruction = "Multiple contacts match \"$query\". Choose which contact to add to \"$groupName\".",
+                        responseDataTypeMetadata =
+                            AppFunctionStringTypeMetadata(
+                                isNullable = false,
+                                description = "Selected contact.",
+                                enumValues = matches.map { formatContactOption(it) }.toSet(),
+                            ),
+                    )
+            }.toMap()
+
+        val elicitationState =
+            PersistableBundle().apply {
+                putStringArray(STATE_KEY_RESOLVED_IDS, resolvedIds.toTypedArray())
+                putStringArray(
+                    STATE_KEY_AMBIGUOUS_QUERIES,
+                    ambiguous.map { it.first }.toTypedArray(),
+                )
+            }
+
+        throw AppFunctionInputRequiredException(
+            inputRequests = inputRequests,
+            errorMessage = "Multiple contacts match one or more member names. Please select the intended contact(s).",
+            requestState = elicitationState,
+        )
+    }
+
+    /**
+     * Permanently clear messages from a conversation with a contact or group.
+     * Required workflow: Call "searchContacts" first to obtain a valid endpointValue.
+     *
+     * @param endpointValue The unique identifier for the recipient or group obtained from searchContacts.
+     * @param scope Which messages to clear: "ALL" or "MEDIA_ONLY". Defaults to "ALL".
+     * @return A summary of how many messages were cleared.
+     * @throws AppFunctionElementNotFoundException If no contact or group matches endpointValue. If thrown, call "searchContacts" to find the correct ID.
+     * @throws AppFunctionInvalidArgumentException If scope is not "ALL" or "MEDIA_ONLY".
+     */
+    @OptIn(ExperimentalAppFunctionsApi::class)
+    @AppFunctionDeclaration(isDescribedByKDoc = true)
+    suspend fun clearChatHistory(
+        request: ExecuteAppFunctionRequest,
+        endpointValue: String,
+        @AppFunctionStringValueConstraint(enumValues = [SCOPE_ALL, SCOPE_MEDIA_ONLY])
+        scope: String? = null,
+    ): String {
+        val displayName =
+            recipientsRepository.getRecipientById(endpointValue)?.name
+                ?: recipientsRepository.getGroupById(endpointValue)?.name
+                ?: throw AppFunctionElementNotFoundException(
+                    "No contact or group found for endpointValue: $endpointValue",
+                )
+
+        val resolvedScope = scope ?: SCOPE_ALL
+        if (resolvedScope != SCOPE_ALL && resolvedScope != SCOPE_MEDIA_ONLY) {
+            throw AppFunctionInvalidArgumentException(
+                "Invalid scope: $resolvedScope. Must be $SCOPE_ALL or $SCOPE_MEDIA_ONLY.",
+            )
+        }
+
+        val requestId = request.requestState?.getString(STATE_KEY_REQUEST_ID)
+        if (requestId != null) {
+            val actionResponse = request.inputResponses[ELICITATION_KEY_CONFIRM_CLEAR]
+            if (actionResponse !is AppFunctionElicitationResponse.ActionFinished) {
+                throw AppFunctionDeniedException("Confirmation action was not completed.")
+            }
+
+            // Atomically consume the single-use record to prevent replay while TTL is still valid.
+            val record = pendingConfirmationRepository.consume(requestId)
+            return when (record?.status) {
+                PendingConfirmationRepository.Status.APPROVED -> {
+                    val deletedCount =
+                        messageRepository.clearMessages(
+                            recipientId = endpointValue,
+                            mediaOnly = resolvedScope == SCOPE_MEDIA_ONLY,
+                        )
+                    "Cleared $deletedCount message(s) from $displayName."
+                }
+                PendingConfirmationRepository.Status.REJECTED -> {
+                    throw AppFunctionCancelledException("User cancelled clearing chat history.")
+                }
+                PendingConfirmationRepository.Status.PENDING,
+                null,
+                -> {
+                    throw AppFunctionDeniedException(
+                        "Deletion was not approved in ChatApp or confirmation was already used.",
+                    )
+                }
+            }
+        }
+
+        val confirmIntent = Intent().setClassName(this, "com.example.chatapp.ConfirmActionActivity")
+        if (packageManager.resolveActivity(confirmIntent, 0) == null) {
+            throw AppFunctionNotSupportedException(
+                "Clearing chat history confirmation UI is not supported on this form factor.",
+            )
+        }
+
+        val existingMessages = messageRepository.getMessages(endpointValue).first()
+        val matchingCount =
+            if (resolvedScope == SCOPE_MEDIA_ONLY) {
+                existingMessages.count { it.images.isNotEmpty() }
+            } else {
+                existingMessages.size
+            }
+        val confirmMessageRes =
+            if (resolvedScope == SCOPE_MEDIA_ONLY) {
+                R.plurals.clear_chat_history_message_media
+            } else {
+                R.plurals.clear_chat_history_message_all
+            }
+        val displayMessageRes =
+            if (resolvedScope == SCOPE_MEDIA_ONLY) {
+                R.plurals.clear_chat_history_display_message_media
+            } else {
+                R.plurals.clear_chat_history_display_message_all
+            }
+        val newRequestId =
+            pendingConfirmationRepository.create(
+                title = getString(R.string.clear_chat_history_title),
+                message =
+                    resources.getQuantityString(
+                        confirmMessageRes,
+                        matchingCount,
+                        matchingCount,
+                        displayName,
+                    ),
+            )
+
+        confirmIntent.putExtra(PendingConfirmationRepository.EXTRA_REQUEST_ID, newRequestId)
+        val pendingIntent =
+            PendingIntent.getActivity(
+                this,
+                newRequestId.hashCode(),
+                confirmIntent,
+                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+        val actionState =
+            PersistableBundle().apply {
+                putString(STATE_KEY_REQUEST_ID, newRequestId)
+            }
+
+        throw AppFunctionInputRequiredException(
+            inputRequests =
+                mapOf(
+                    ELICITATION_KEY_CONFIRM_CLEAR to
+                        AppFunctionElicitationRequest.PendingAction(
+                            displayMessage =
+                                resources.getQuantityString(
+                                    displayMessageRes,
+                                    matchingCount,
+                                    matchingCount,
+                                    displayName,
+                                ),
+                            pendingIntent = pendingIntent,
+                        ),
+                ),
+            errorMessage = "User confirmation in ChatApp is required before clearing chat history.",
+            requestState = actionState,
+        )
+    }
+
+    /**
      * Initiate a voice call with an individual contact or group.
      * Required workflow: Call "searchContacts" first to obtain a valid endpointValue.
      *
@@ -408,5 +667,21 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
             } else {
                 "Me"
             }
+    }
+
+    private fun formatContactOption(recipient: Recipient): String = "${recipient.name} (${recipient.email})"
+
+    companion object {
+        const val ELICITATION_KEY_CONFIRM_CLEAR = "confirm_clear"
+        const val ELICITATION_KEY_DISAMBIGUATE_PREFIX = "select_contact_"
+
+        const val SCOPE_ALL = "ALL"
+        const val SCOPE_MEDIA_ONLY = "MEDIA_ONLY"
+
+        private const val STATE_KEY_REQUEST_ID = "request_id"
+        private const val STATE_KEY_RESOLVED_IDS = "resolved_ids"
+        private const val STATE_KEY_AMBIGUOUS_QUERIES = "ambiguous_queries"
+
+        fun disambiguateMemberKey(index: Int): String = "$ELICITATION_KEY_DISAMBIGUATE_PREFIX$index"
     }
 }
