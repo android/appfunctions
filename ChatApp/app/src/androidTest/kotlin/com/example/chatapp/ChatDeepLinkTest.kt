@@ -23,6 +23,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTextClearance
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -96,6 +97,21 @@ class ChatDeepLinkTest {
 
         launch(chatLink(recipient.id, draft)).use {
             assertThat(messageInputText()).isEqualTo(draft)
+        }
+    }
+
+    @Test
+    fun chatLinkWithDraft_clearedDraftStaysClearedAfterRecreate() {
+        launch(chatLink(recipient.id, draft = "Running 10 minutes late")).use { scenario ->
+            composeRule.onNodeWithText(recipient.name).assertIsDisplayed()
+            composeRule.onNode(hasSetTextAction()).performTextClearance()
+            composeRule.waitForIdle()
+            assertThat(messageInputText()).isEmpty()
+
+            scenario.recreate()
+
+            composeRule.onNodeWithText(recipient.name).assertIsDisplayed()
+            assertThat(messageInputText()).isEmpty()
         }
     }
 

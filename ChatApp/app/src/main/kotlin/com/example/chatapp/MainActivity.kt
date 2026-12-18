@@ -94,10 +94,8 @@ class MainActivity : ComponentActivity() {
                             ),
                     ) { backStackEntry ->
                         val recipientId = backStackEntry.arguments?.getString("recipientId") ?: "bot"
-                        val draft = backStackEntry.arguments?.getString("draft")
                         ChatScreen(
                             recipientId = recipientId,
-                            initialDraft = draft,
                             onCallClick = { navController.navigate("call/$recipientId") },
                             onBackClick = { navController.popBackStack() },
                         )

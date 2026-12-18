@@ -16,6 +16,8 @@
 package com.example.chatapp
 
 import android.net.Uri
+import androidx.appfunctions.AppFunctionInvalidArgumentException
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.chatapp.appfunctions.Recipient
@@ -67,6 +69,8 @@ data class ChatbotUiState(
     val botMessageState: BotMessageState = BotMessageState.WaitingForMessage,
     /** Optional path to a custom wallpaper image for this chat. */
     val wallpaperPath: String? = null,
+    /** The active draft message text in the input bar. */
+    val draftText: String = "",
 )
 
 @HiltViewModel(assistedFactory = ChatViewModel.Factory::class)
@@ -74,6 +78,7 @@ class ChatViewModel
     @AssistedInject
     constructor(
         @Assisted private val recipientId: String,
+        private val savedStateHandle: SavedStateHandle,
         private val messageRepository: MessageRepository,
         private val callManager: CallManager,
         private val recipientsRepository: RecipientsRepository,
@@ -95,7 +100,9 @@ class ChatViewModel
                     Recipient(recipientId, recipientId, "")
                 }
 
-        private val _uiState = MutableStateFlow(ChatbotUiState())
+        // The draft is edited synchronously in the UI state, because it drives the text field, and
+        // mirrored into the SavedStateHandle so that it survives configuration changes and process death.
+        private val _uiState = MutableStateFlow(ChatbotUiState(draftText = restoreOrSeedDraft()))
         val uiState: StateFlow<ChatbotUiState> = _uiState.asStateFlow()
 
         val activeCall: StateFlow<Recipient?> = callManager.activeCall
@@ -111,6 +118,49 @@ class ChatViewModel
                     _uiState.update { it.copy(wallpaperPath = path) }
                 }
             }
+        }
+
+        /**
+         * Returns the saved draft, or seeds it from the deep link's `draft` navigation argument.
+         *
+         * Once the draft key exists, even when it holds an empty string, it is never seeded again, so a
+         * draft that the user cleared or sent does not come back after the screen is recreated.
+         */
+        private fun restoreOrSeedDraft(): String =
+            savedStateHandle.get<String>(KEY_DRAFT_TEXT)
+                ?: savedStateHandle.get<String>(ARG_INITIAL_DRAFT).orEmpty().also {
+                    savedStateHandle[KEY_DRAFT_TEXT] = it
+                }
+
+        /** Replaces the draft message with [text]. The draft survives configuration changes and process death. */
+        fun updateDraft(text: String) {
+            _uiState.update { it.copy(draftText = text) }
+            savedStateHandle[KEY_DRAFT_TEXT] = text
+        }
+
+        /**
+         * Appends [text] to the draft message, separated from the existing draft by a single space.
+         * The message is not sent.
+         *
+         * @return The resulting draft message.
+         * @throws AppFunctionInvalidArgumentException If [text] is empty or blank.
+         */
+        fun appendDraft(text: String): String {
+            if (text.isBlank()) {
+                throw AppFunctionInvalidArgumentException("Draft text cannot be empty or blank")
+            }
+            val currentDraft = _uiState.value.draftText.trimEnd()
+            val trimmedText = text.trim()
+            val newDraft = if (currentDraft.isEmpty()) trimmedText else "$currentDraft $trimmedText"
+            updateDraft(newDraft)
+            return newDraft
+        }
+
+        /** Sends the current draft message with the optional [images], then clears the draft. */
+        fun sendDraft(images: List<Uri> = emptyList()) {
+            val draft = _uiState.value.draftText
+            updateDraft("")
+            sendMessage(draft, images)
         }
 
         fun startCall() {
@@ -184,5 +234,15 @@ class ChatViewModel
             _uiState.update {
                 it.copy(botMessageState = BotMessageState.WaitingForMessage)
             }
+        }
+
+        companion object {
+            private const val KEY_DRAFT_TEXT = "key_draft_text"
+
+            /**
+             * The `draft` navigation argument of the `chat/{recipientId}?draft={draft}` route, which
+             * Navigation adds to the [SavedStateHandle]. It prefills the message input.
+             */
+            const val ARG_INITIAL_DRAFT = "draft"
         }
     }
