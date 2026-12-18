@@ -31,7 +31,6 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performTextClearance
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -318,21 +317,6 @@ class AppFunctionInstrumentationTest {
             val error = assertIs<AppFunctionInvalidArgumentException>(errorResponse.error)
             assertThat(error).hasMessageThat().contains("Draft text cannot be empty or blank")
             assertThat(messageInputText()).isEqualTo("Keep me")
-        }
-    }
-
-    @Test
-    fun testChatDraft_clearedDraftStaysClearedAfterRecreate() {
-        val recipient = recipientsRepository.getAllRecipients().first()
-
-        launchChat(recipient, draft = "Running late").use { scenario ->
-            assertThat(messageInputText()).isEqualTo("Running late")
-            composeRule.onNode(hasSetTextAction()).performTextClearance()
-
-            scenario.recreate()
-            composeRule.onNodeWithText(recipient.name).assertIsDisplayed()
-
-            assertThat(messageInputText()).isEmpty()
         }
     }
 

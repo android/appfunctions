@@ -114,12 +114,14 @@ fun ChatScreen(
 
     // The function is only available while this screen is started. Registration errors are
     // configuration bugs, so they are not caught here.
-    appFunctionRegistration?.let { (appFunctionManager, appendDraftAdapter) ->
-        LaunchedEffect(lifecycleOwner, viewModel) {
-            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                appFunctionManager.handleAppFunction(
-                    appendDraftAdapter.adapt { text -> viewModel.appendDraft(text) },
-                )
+    if (Build.VERSION.SDK_INT >= 37) {
+        appFunctionRegistration?.let { (appFunctionManager, appendDraftAdapter) ->
+            LaunchedEffect(appFunctionRegistration, lifecycleOwner, viewModel) {
+                lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    appFunctionManager.handleAppFunction(
+                        appendDraftAdapter.adapt { text -> viewModel.appendDraft(text) },
+                    )
+                }
             }
         }
     }
