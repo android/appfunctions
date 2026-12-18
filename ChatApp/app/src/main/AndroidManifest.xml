@@ -70,10 +70,7 @@
             android:resource="@xml/app_metadata" />
         <property
             android:name="android.app.appfunctions"
-            android:resource="@xml/chat_activity_app_functions" />
-        <property
-            android:name="android.app.appfunctions.v2"
-            android:resource="@xml/chat_activity_app_functions" />
+            android:value="chat_activity_app_functions.xml" />
     </application>
 
 </manifest>

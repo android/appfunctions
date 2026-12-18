@@ -400,7 +400,7 @@ class AppFunctionInstrumentationTest {
             val states = appFunctionManager.getAppFunctionStates(listOf(functionName))
             val activityId = states.singleOrNull()?.activityIds?.firstOrNull()
             if (activityId != null) return activityId
-            delay(100)
+            delay(ACTIVITY_ID_POLL_DELAY_MS)
         }
         throw AssertionError("Activity ID must be registered when ChatScreen is active within $ACTIVITY_ID_TIMEOUT_MILLIS ms")
     }
