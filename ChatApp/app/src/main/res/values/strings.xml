@@ -25,4 +25,12 @@
     <string name="app_function_app_description">Sample app to make calls, send messages and get contacts.
     Use this when a user says they want to KakaoTalk with someone.</string>
     <string name="app_function_app_display_description">AppFunctions Sample Chat App</string>
+    <string name="app_functions_settings_title">App Functions Settings</string>
+    <string name="advanced_features_title">Advanced AI Agent Features</string>
+    <string name="advanced_features_subtext">Tap to manage high-sensitivity capabilities</string>
+    <string name="no_advanced_functions">No advanced functions available.</string>
+    <string name="close">Close</string>
+    <string name="open_advanced_features">Open Advanced Features</string>
+    <string name="standard_functions_title">Standard Functions</string>
+    <string name="no_app_functions_found">AppFunctions not supported or no functions found.</string>
 </resources>

@@ -52,7 +52,7 @@ class AppFunctionsViewModelTest {
         application = ApplicationProvider.getApplicationContext()
         appFunctionManager = checkNotNull(AppFunctionManager.getInstance(application))
         runBlocking { awaitAppFunctionsReady() }
-        viewModel = AppFunctionsViewModel(application)
+        viewModel = AppFunctionsViewModel(application, appFunctionManager)
     }
 
     @After
@@ -94,6 +94,21 @@ class AppFunctionsViewModelTest {
             // Just verify we can collect from the flow
             val state = viewModel.uiState.first()
             assertNotNull(state)
+        }
+
+    @Test
+    fun uiState_categorizesFunctionsCorrectly() =
+        runTest {
+            val state = viewModel.uiState.first { it.functions.isNotEmpty() }
+            val baselineShortNames = state.baselineFunctions.map { it.id.substringAfterLast("#").substringAfterLast(".") }
+            val advancedShortNames = state.advancedFunctions.map { it.id.substringAfterLast("#").substringAfterLast(".") }
+
+            assertThat(
+                baselineShortNames,
+            ).containsAtLeast("sendMessage", "makeCall", "updateChatWallpaper", "searchContacts", "fetchSendMessageDetails")
+            assertThat(advancedShortNames).containsExactly("deleteMessage", "searchMessages")
+            assertThat(state.functions.size).isEqualTo(state.baselineFunctions.size + state.advancedFunctions.size)
+            assertThat(baselineShortNames).containsNoneIn(advancedShortNames)
         }
 
     /**

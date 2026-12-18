@@ -16,21 +16,27 @@
 package com.example.chatapp.appfunctions
 
 import android.content.Context
+import android.os.UserManager
 import androidx.appfunctions.AppFunctionData
 import androidx.appfunctions.AppFunctionInvalidArgumentException
 import androidx.appfunctions.AppFunctionManager
+import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.AppFunctionSearchSpec
 import androidx.appfunctions.ExecuteAppFunctionRequest
 import androidx.appfunctions.ExecuteAppFunctionResponse
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.example.chatapp.data.DisplayMessage
 import com.example.chatapp.data.MessageRepository
 import com.example.chatapp.data.RecipientsRepository
 import com.google.common.truth.Truth.assertThat
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Before
@@ -39,6 +45,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import javax.inject.Inject
 import kotlin.test.assertIs
+import kotlin.test.fail
 
 /**
  * Instrumented test for AppFunctions executing via AppFunctionManager. Stubs are left for the user
@@ -60,6 +67,7 @@ class AppFunctionInstrumentationTest {
     @Before
     fun setUp() {
         hiltRule.inject()
+        runBlocking { awaitAppFunctionsReady() }
     }
 
     @Test
@@ -92,7 +100,6 @@ class AppFunctionInstrumentationTest {
                     .getString(ExecuteAppFunctionResponse.Success.PROPERTY_RETURN_VALUE),
             )
                 .isEqualTo("Message sent to: Alice Smith.")
-            // Verify that the message was actually saved in the repository
             val messages = messageRepository.getMessages(testRecipient.id).first()
             assertThat(messages).isNotEmpty()
             assertThat(messages.first().content).isEqualTo("Hello!")
@@ -167,6 +174,82 @@ class AppFunctionInstrumentationTest {
                         endpointDisplayName = "alice@example.com",
                     ),
                 )
+        }
+
+    @Test
+    fun testHighSensitivityFunctions_disabledByDefault() =
+        runBlocking<Unit> {
+            val highSensitivityIds =
+                listOf(
+                    ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
+                    ChatAppFunctionService.FUNCTION_ID_SEARCH_MESSAGES,
+                )
+            val functions =
+                appFunctionManager.searchAppFunctions(
+                    AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
+                )
+            val functionNames =
+                functions.filter { it.id in highSensitivityIds }.map { it.name }
+            assertThat(functionNames).hasSize(highSensitivityIds.size)
+            val states = appFunctionManager.getAppFunctionStates(functionNames)
+            assertThat(states).hasSize(highSensitivityIds.size)
+            for (state in states) {
+                assertThat(state.isEnabled).isFalse()
+            }
+        }
+
+    @Test
+    fun testAdvancedAgentFeatures_enableAndDisableLifecycle() =
+        runBlocking<Unit> {
+            val highSensitivityIds =
+                listOf(
+                    ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
+                    ChatAppFunctionService.FUNCTION_ID_SEARCH_MESSAGES,
+                )
+
+            try {
+                // 1. Enable batch
+                for (id in highSensitivityIds) {
+                    appFunctionManager.setAppFunctionEnabled(
+                        id,
+                        AppFunctionManager.APP_FUNCTION_STATE_ENABLED,
+                    )
+                }
+
+                val functions =
+                    appFunctionManager.searchAppFunctions(
+                        AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
+                    )
+                val functionNames =
+                    functions.filter { it.id in highSensitivityIds }.map { it.name }
+                assertThat(functionNames).hasSize(highSensitivityIds.size)
+                val states = appFunctionManager.getAppFunctionStates(functionNames)
+                assertThat(states).hasSize(highSensitivityIds.size)
+                for (state in states) {
+                    assertThat(state.isEnabled).isTrue()
+                }
+
+                // 2. Disable batch
+                for (id in highSensitivityIds) {
+                    appFunctionManager.setAppFunctionEnabled(
+                        id,
+                        AppFunctionManager.APP_FUNCTION_STATE_DISABLED,
+                    )
+                }
+
+                val disabledStates = appFunctionManager.getAppFunctionStates(functionNames)
+                assertThat(disabledStates).hasSize(highSensitivityIds.size)
+                for (state in disabledStates) {
+                    assertThat(state.isEnabled).isFalse()
+                }
+            } finally {
+                for (id in highSensitivityIds) {
+                    appFunctionManager.setAppFunctionEnabled(
+                        id,
+                        AppFunctionManager.APP_FUNCTION_STATE_DEFAULT,
+                    )
+                }
+            }
         }
 
     @Test
@@ -254,6 +337,143 @@ class AppFunctionInstrumentationTest {
                 .isNotEqualTo(executeListContacts().a2uiMessages().surfaceId())
         }
 
+    @Test
+    fun testDeleteMessage_success() =
+        runBlocking<Unit> {
+            try {
+                appFunctionManager.setAppFunctionEnabled(
+                    ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
+                    AppFunctionManager.APP_FUNCTION_STATE_ENABLED,
+                )
+                val deleteMessageMetadata =
+                    appFunctionManager
+                        .searchAppFunctions(
+                            AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
+                        )
+                        .single { it.id == ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE }
+                val testRecipient = recipientsRepository.getAllRecipients().first()
+                val targetMessageText = "Delete me test"
+                messageRepository.saveMessage(
+                    testRecipient.id,
+                    DisplayMessage(
+                        content = targetMessageText,
+                        sentAt = System.currentTimeMillis(),
+                        isInbound = false,
+                        senderName = "Me",
+                    ),
+                )
+
+                val request =
+                    ExecuteAppFunctionRequest(
+                        targetPackageName = context.packageName,
+                        ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
+                        AppFunctionData.Builder(
+                            deleteMessageMetadata.parameters,
+                            deleteMessageMetadata.packageMetadata.components,
+                        )
+                            .setString("query", "Delete me")
+                            .setString("endpointValue", testRecipient.id)
+                            .build(),
+                    )
+
+                val response = appFunctionManager.executeAppFunction(request)
+                val successResponse = assertIs<ExecuteAppFunctionResponse.Success>(response)
+                val deleted =
+                    successResponse.returnValue
+                        .getBoolean(ExecuteAppFunctionResponse.Success.PROPERTY_RETURN_VALUE)
+                assertThat(deleted).isTrue()
+
+                val messages = messageRepository.getMessages(testRecipient.id).first()
+                val hasTargetMessage = messages.any { it.content == targetMessageText }
+                assertThat(hasTargetMessage).isFalse()
+            } finally {
+                appFunctionManager.setAppFunctionEnabled(
+                    ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
+                    AppFunctionManager.APP_FUNCTION_STATE_DEFAULT,
+                )
+            }
+        }
+
+    @Test
+    fun testDeleteMessage_noMatch_returnsFalse() =
+        runBlocking<Unit> {
+            try {
+                appFunctionManager.setAppFunctionEnabled(
+                    ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
+                    AppFunctionManager.APP_FUNCTION_STATE_ENABLED,
+                )
+                val deleteMessageMetadata =
+                    appFunctionManager
+                        .searchAppFunctions(
+                            AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
+                        )
+                        .single { it.id == ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE }
+
+                val request =
+                    ExecuteAppFunctionRequest(
+                        targetPackageName = context.packageName,
+                        ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
+                        AppFunctionData.Builder(
+                            deleteMessageMetadata.parameters,
+                            deleteMessageMetadata.packageMetadata.components,
+                        )
+                            .setString("query", "nonexistent_query_string_xyz")
+                            .build(),
+                    )
+
+                val response = appFunctionManager.executeAppFunction(request)
+                val successResponse = assertIs<ExecuteAppFunctionResponse.Success>(response)
+                val deleted =
+                    successResponse.returnValue
+                        .getBoolean(ExecuteAppFunctionResponse.Success.PROPERTY_RETURN_VALUE)
+                assertThat(deleted).isFalse()
+            } finally {
+                appFunctionManager.setAppFunctionEnabled(
+                    ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
+                    AppFunctionManager.APP_FUNCTION_STATE_DEFAULT,
+                )
+            }
+        }
+
+    @Test
+    fun testDeleteMessage_emptyContent_fails() =
+        runBlocking<Unit> {
+            try {
+                appFunctionManager.setAppFunctionEnabled(
+                    ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
+                    AppFunctionManager.APP_FUNCTION_STATE_ENABLED,
+                )
+                val deleteMessageMetadata =
+                    appFunctionManager
+                        .searchAppFunctions(
+                            AppFunctionSearchSpec(packageNames = setOf(context.packageName)),
+                        )
+                        .single { it.id == ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE }
+
+                val request =
+                    ExecuteAppFunctionRequest(
+                        targetPackageName = context.packageName,
+                        ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
+                        AppFunctionData.Builder(
+                            deleteMessageMetadata.parameters,
+                            deleteMessageMetadata.packageMetadata.components,
+                        )
+                            .setString("query", "")
+                            .build(),
+                    )
+
+                val response = appFunctionManager.executeAppFunction(request)
+                val errorResponse = assertIs<ExecuteAppFunctionResponse.Error>(response)
+                val error = assertIs<AppFunctionInvalidArgumentException>(errorResponse.error)
+                assertThat(error).hasMessageThat().contains("Query cannot be empty")
+            } finally {
+                appFunctionManager.setAppFunctionEnabled(
+                    ChatAppFunctionService.FUNCTION_ID_DELETE_MESSAGE,
+                    AppFunctionManager.APP_FUNCTION_STATE_DEFAULT,
+                )
+            }
+        }
+
     /** Executes listContacts and returns its return value. */
     private suspend fun executeListContacts(): AppFunctionData {
         val listContactsFunctionMetadata =
@@ -292,4 +512,54 @@ class AppFunctionInstrumentationTest {
     }
 
     private fun JSONArray.toStringList(): List<String> = (0 until length()).map { getString(it) }
+
+    /**
+     * Right after boot the platform rejects AppFunctions calls until the user is unlocked, and after
+     * install it indexes the app's functions asynchronously. Wait until they succeed to prevent flaky
+     * initialization failures on fresh emulator runs.
+     */
+    private suspend fun awaitAppFunctionsReady() {
+        val userManager = checkNotNull(context.getSystemService(UserManager::class.java))
+        val searchSpec = AppFunctionSearchSpec(packageNames = setOf(context.packageName))
+        var unmet = "no check finished"
+        var lastError: Exception? = null
+        val ready =
+            withTimeoutOrNull(READY_TIMEOUT_MS) {
+                while (true) {
+                    try {
+                        unmet =
+                            when {
+                                !userManager.isUserUnlocked -> "user is not unlocked"
+                                appFunctionManager.searchAppFunctions(searchSpec).none { it.id == FUNCTION_ID } ->
+                                    "$FUNCTION_ID is not indexed"
+                                appFunctionManager.getAppFunctionStates(listOf(functionName)).isEmpty() ->
+                                    "$FUNCTION_ID has no state"
+                                else -> {
+                                    withTimeoutOrNull(OBSERVER_PROBE_MS) { appFunctionManager.observeAppFunctions().first() }
+                                    break
+                                }
+                            }
+                        lastError = null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: IllegalStateException) {
+                        lastError = e
+                    } catch (e: IllegalArgumentException) {
+                        lastError = e
+                    }
+                    delay(POLL_INTERVAL_MS)
+                }
+            }
+        if (ready == null) fail("AppFunctions not ready after $READY_TIMEOUT_MS ms: ${lastError ?: unmet}", lastError)
+    }
+
+    private val functionName: AppFunctionName
+        get() = AppFunctionName(context.packageName, FUNCTION_ID)
+
+    private companion object {
+        const val FUNCTION_ID = ChatAppFunctionService.FUNCTION_ID_SEARCH_CONTACTS
+        const val READY_TIMEOUT_MS = 60_000L
+        const val OBSERVER_PROBE_MS = 500L
+        const val POLL_INTERVAL_MS = 200L
+    }
 }
