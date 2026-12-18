@@ -96,12 +96,18 @@ class RecipientsRepository
 
         /**
          * Creates and stores a new [ChatGroup] with the given [name] and [recipientIds].
+         *
+         * @throws IllegalArgumentException If any ID in [recipientIds] does not match a known recipient.
          */
         fun createGroup(
             name: String,
             recipientIds: List<String>,
         ): ChatGroup {
-            val members = recipientIds.mapNotNull { getRecipientById(it) }
+            val members =
+                recipientIds.map { id ->
+                    getRecipientById(id)
+                        ?: throw IllegalArgumentException("Unknown recipient ID: $id")
+                }
             val group =
                 ChatGroup(
                     id = "g${nextGroupId.getAndIncrement()}",

@@ -53,7 +53,7 @@
         <activity
             android:name=".ConfirmActionActivity"
             android:exported="false"
-            android:theme="@style/Theme.ChatApp" />
+            android:theme="@style/Theme.ChatApp.Translucent" />
         <service
             android:name="com.example.chatapp.appfunctions.ChatAppFunctionService"
             android:permission="android.permission.BIND_APP_FUNCTION_SERVICE"

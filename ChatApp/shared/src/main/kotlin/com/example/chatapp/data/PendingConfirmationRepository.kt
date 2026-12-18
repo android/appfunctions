@@ -28,67 +28,99 @@ import javax.inject.Singleton
  * are stored here and atomically consumed when the follow-up AppFunction call runs.
  */
 @Singleton
-class PendingConfirmationRepository
+class PendingConfirmationRepository internal constructor(
+    private val clockMillis: () -> Long,
+    private val ttlMillis: Long,
+) {
     @Inject
-    constructor() {
-        enum class Status {
-            PENDING,
-            APPROVED,
-            REJECTED,
-        }
+    constructor() : this(
+        clockMillis = { System.currentTimeMillis() },
+        ttlMillis = DEFAULT_TTL_MILLIS,
+    )
 
-        data class ConfirmationRecord(
-            val requestId: String,
-            val title: String,
-            val message: String,
-            val status: Status = Status.PENDING,
-        )
-
-        private val records = ConcurrentHashMap<String, ConfirmationRecord>()
-
-        /** Creates a new [Status.PENDING] confirmation record and returns its unique [requestId]. */
-        fun create(
-            title: String,
-            message: String,
-        ): String {
-            val requestId = UUID.randomUUID().toString()
-            records[requestId] =
-                ConfirmationRecord(
-                    requestId = requestId,
-                    title = title,
-                    message = message,
-                    status = Status.PENDING,
-                )
-            return requestId
-        }
-
-        /** Returns the current [ConfirmationRecord] for [requestId], or null if unknown/consumed. */
-        fun get(requestId: String): ConfirmationRecord? = records[requestId]
-
-        /** Marks a pending confirmation as [Status.APPROVED] or [Status.REJECTED]. */
-        fun resolve(
-            requestId: String,
-            approved: Boolean,
-        ): Boolean {
-            val updated =
-                records.computeIfPresent(requestId) { _, record ->
-                    if (record.status == Status.PENDING) {
-                        record.copy(status = if (approved) Status.APPROVED else Status.REJECTED)
-                    } else {
-                        record
-                    }
-                }
-            return updated != null
-        }
-
-        /** Returns all currently pending confirmation request IDs. */
-        fun getPendingRequestIds(): List<String> = records.values.filter { it.status == Status.PENDING }.map { it.requestId }
-
-        /**
-         * Atomically removes and returns the [ConfirmationRecord] for [requestId].
-         *
-         * Removing on read enforces single-use semantics so replaying the same sealed
-         * `requestState` in another AppFunction call will not succeed.
-         */
-        fun consume(requestId: String): ConfirmationRecord? = records.remove(requestId)
+    enum class Status {
+        PENDING,
+        APPROVED,
+        REJECTED,
     }
+
+    data class ConfirmationRecord(
+        val requestId: String,
+        val title: String,
+        val message: String,
+        val status: Status = Status.PENDING,
+        val createdAtMillis: Long = 0L,
+    )
+
+    private val records = ConcurrentHashMap<String, ConfirmationRecord>()
+
+    /** Creates a new [Status.PENDING] confirmation record and returns its unique [requestId]. */
+    fun create(
+        title: String,
+        message: String,
+    ): String {
+        val now = clockMillis()
+        pruneExpired(now)
+        val requestId = UUID.randomUUID().toString()
+        records[requestId] =
+            ConfirmationRecord(
+                requestId = requestId,
+                title = title,
+                message = message,
+                status = Status.PENDING,
+                createdAtMillis = now,
+            )
+        return requestId
+    }
+
+    /** Returns the current [ConfirmationRecord] for [requestId], or null if unknown/expired/consumed. */
+    fun get(requestId: String): ConfirmationRecord? {
+        val now = clockMillis()
+        pruneExpired(now)
+        return records[requestId]
+    }
+
+    /**
+     * Transitions a [Status.PENDING] confirmation to [Status.APPROVED] or [Status.REJECTED].
+     *
+     * @return true only if the record existed, was not expired, and transitioned from [Status.PENDING].
+     */
+    fun resolve(
+        requestId: String,
+        approved: Boolean,
+    ): Boolean {
+        val now = clockMillis()
+        pruneExpired(now)
+        var transitioned = false
+        records.computeIfPresent(requestId) { _, record ->
+            if (record.status == Status.PENDING) {
+                transitioned = true
+                record.copy(status = if (approved) Status.APPROVED else Status.REJECTED)
+            } else {
+                record
+            }
+        }
+        return transitioned
+    }
+
+    /**
+     * Atomically removes and returns the [ConfirmationRecord] for [requestId].
+     *
+     * Removing on read enforces single-use semantics so replaying the same sealed
+     * `requestState` in another AppFunction call will not succeed.
+     */
+    fun consume(requestId: String): ConfirmationRecord? {
+        val now = clockMillis()
+        val record = records.remove(requestId) ?: return null
+        return if (now - record.createdAtMillis > ttlMillis) null else record
+    }
+
+    private fun pruneExpired(nowMillis: Long) {
+        records.entries.removeIf { (_, record) -> nowMillis - record.createdAtMillis > ttlMillis }
+    }
+
+    companion object {
+        const val EXTRA_REQUEST_ID = "request_id"
+        private const val DEFAULT_TTL_MILLIS = 10 * 60 * 1000L
+    }
+}

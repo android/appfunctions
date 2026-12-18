@@ -29,6 +29,7 @@ import androidx.appfunctions.AppFunctionElicitationRequest
 import androidx.appfunctions.AppFunctionElicitationResponse
 import androidx.appfunctions.AppFunctionInputRequiredException
 import androidx.appfunctions.AppFunctionInvalidArgumentException
+import androidx.appfunctions.AppFunctionNotSupportedException
 import androidx.appfunctions.AppFunctionService
 import androidx.appfunctions.AppFunctionServiceEntryPoint
 import androidx.appfunctions.AppFunctionStringValueConstraint
@@ -42,6 +43,7 @@ import com.example.chatapp.data.MessageRepository
 import com.example.chatapp.data.PendingConfirmationRepository
 import com.example.chatapp.data.RecipientsRepository
 import com.example.chatapp.data.WallpaperRepository
+import com.example.chatapp.shared.R
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
@@ -462,6 +464,13 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
             }
         }
 
+        val confirmIntent = Intent().setClassName(this, "com.example.chatapp.ConfirmActionActivity")
+        if (packageManager.resolveActivity(confirmIntent, 0) == null) {
+            throw AppFunctionNotSupportedException(
+                "Clearing chat history confirmation UI is not supported on this form factor.",
+            )
+        }
+
         val existingMessages = messageRepository.getMessages(endpointValue).first()
         val matchingCount =
             if (resolvedScope == SCOPE_MEDIA_ONLY) {
@@ -469,17 +478,31 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
             } else {
                 existingMessages.size
             }
-        val scopeLabel = if (resolvedScope == SCOPE_MEDIA_ONLY) "media " else ""
+        val confirmMessageRes =
+            if (resolvedScope == SCOPE_MEDIA_ONLY) {
+                R.plurals.clear_chat_history_message_media
+            } else {
+                R.plurals.clear_chat_history_message_all
+            }
+        val displayMessageRes =
+            if (resolvedScope == SCOPE_MEDIA_ONLY) {
+                R.plurals.clear_chat_history_display_message_media
+            } else {
+                R.plurals.clear_chat_history_display_message_all
+            }
         val newRequestId =
             pendingConfirmationRepository.create(
-                title = "Clear chat history?",
-                message = "Permanently delete $matchingCount ${scopeLabel}message(s) with $displayName?",
+                title = getString(R.string.clear_chat_history_title),
+                message =
+                    resources.getQuantityString(
+                        confirmMessageRes,
+                        matchingCount,
+                        matchingCount,
+                        displayName,
+                    ),
             )
 
-        val confirmIntent =
-            Intent()
-                .setClassName(this, "com.example.chatapp.ConfirmActionActivity")
-                .putExtra(EXTRA_REQUEST_ID, newRequestId)
+        confirmIntent.putExtra(PendingConfirmationRepository.EXTRA_REQUEST_ID, newRequestId)
         val pendingIntent =
             PendingIntent.getActivity(
                 this,
@@ -498,7 +521,13 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
                 mapOf(
                     ELICITATION_KEY_CONFIRM_CLEAR to
                         AppFunctionElicitationRequest.PendingAction(
-                            displayMessage = "Confirm clearing $matchingCount ${scopeLabel}message(s) with $displayName in ChatApp",
+                            displayMessage =
+                                resources.getQuantityString(
+                                    displayMessageRes,
+                                    matchingCount,
+                                    matchingCount,
+                                    displayName,
+                                ),
                             pendingIntent = pendingIntent,
                         ),
                 ),
@@ -652,7 +681,6 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
         private const val STATE_KEY_REQUEST_ID = "request_id"
         private const val STATE_KEY_RESOLVED_IDS = "resolved_ids"
         private const val STATE_KEY_AMBIGUOUS_QUERIES = "ambiguous_queries"
-        private const val EXTRA_REQUEST_ID = "request_id"
 
         fun disambiguateMemberKey(index: Int): String = "$ELICITATION_KEY_DISAMBIGUATE_PREFIX$index"
     }

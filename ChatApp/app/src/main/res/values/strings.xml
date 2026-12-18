@@ -25,4 +25,7 @@
     <string name="app_function_app_description">Sample app to make calls, send messages and get contacts.
     Use this when a user says they want to KakaoTalk with someone.</string>
     <string name="app_function_app_display_description">AppFunctions Sample Chat App</string>
+    <string name="confirm_action_request_body">%1$s is requesting this action:\n\n%2$s</string>
+    <string name="confirm_action_confirm">Confirm</string>
+    <string name="confirm_action_cancel">Cancel</string>
 </resources>
