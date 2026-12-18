@@ -15,6 +15,7 @@
  */
 package com.example.chatapp.appfunctions
 
+import android.app.appfunctions.AppFunctionActivityId
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -45,6 +46,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -358,7 +360,7 @@ class AppFunctionInstrumentationTest {
             val activityId =
                 checkNotNull(
                     scope.runAndWait {
-                        appFunctionManager.getAppFunctionStates(listOf(functionName)).singleOrNull()?.activityIds?.firstOrNull()
+                        awaitActivityId(functionName)
                     },
                 ) { "Activity ID must be registered when ChatScreen is active" }
 
@@ -390,6 +392,17 @@ class AppFunctionInstrumentationTest {
         val deferred = async { block() }
         composeRule.waitUntil(ACTIVITY_ID_TIMEOUT_MILLIS) { deferred.isCompleted }
         return deferred.getCompleted()
+    }
+
+    private suspend fun awaitActivityId(functionName: AppFunctionName): AppFunctionActivityId {
+        val startTime = System.currentTimeMillis()
+        while (System.currentTimeMillis() - startTime < ACTIVITY_ID_TIMEOUT_MILLIS) {
+            val states = appFunctionManager.getAppFunctionStates(listOf(functionName))
+            val activityId = states.singleOrNull()?.activityIds?.firstOrNull()
+            if (activityId != null) return activityId
+            delay(100)
+        }
+        throw AssertionError("Activity ID must be registered when ChatScreen is active within $ACTIVITY_ID_TIMEOUT_MILLIS ms")
     }
 
     private fun messageInputText(): String =
@@ -456,5 +469,6 @@ class AppFunctionInstrumentationTest {
         const val APPEND_DRAFT_MESSAGE_ID =
             "com.example.chatapp.appfunctions.AppendDraftMessageSignature#appendDraftMessage"
         const val ACTIVITY_ID_TIMEOUT_MILLIS = 5_000L
+        const val ACTIVITY_ID_POLL_DELAY_MS = 100L
     }
 }
