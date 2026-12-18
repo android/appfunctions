@@ -1,3 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
 <!--
   ~ Copyright 2026 The Android Open Source Project
   ~
@@ -23,4 +24,22 @@
     <string name="contact_list_open_chat">Open chat</string>
     <!-- The accessibility label of the button that opens the chat with a contact. %1$s is the name of the contact. -->
     <string name="contact_list_open_chat_with">Open chat with %1$s</string>
+
+    <string name="clear_chat_history_title">Clear chat history?</string>
+    <plurals name="clear_chat_history_message_all">
+        <item quantity="one">Permanently delete %1$d message with %2$s?</item>
+        <item quantity="other">Permanently delete %1$d messages with %2$s?</item>
+    </plurals>
+    <plurals name="clear_chat_history_message_media">
+        <item quantity="one">Permanently delete %1$d media message with %2$s?</item>
+        <item quantity="other">Permanently delete %1$d media messages with %2$s?</item>
+    </plurals>
+    <plurals name="clear_chat_history_display_message_all">
+        <item quantity="one">Confirm clearing %1$d message with %2$s in ChatApp</item>
+        <item quantity="other">Confirm clearing %1$d messages with %2$s in ChatApp</item>
+    </plurals>
+    <plurals name="clear_chat_history_display_message_media">
+        <item quantity="one">Confirm clearing %1$d media message with %2$s in ChatApp</item>
+        <item quantity="other">Confirm clearing %1$d media messages with %2$s in ChatApp</item>
+    </plurals>
 </resources>

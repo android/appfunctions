@@ -33,4 +33,7 @@
     <string name="open_advanced_features">Open Advanced Features</string>
     <string name="standard_functions_title">Standard Functions</string>
     <string name="no_app_functions_found">AppFunctions not supported or no functions found.</string>
+    <string name="confirm_action_request_body">%1$s is requesting this action:\n\n%2$s</string>
+    <string name="confirm_action_confirm">Confirm</string>
+    <string name="confirm_action_cancel">Cancel</string>
 </resources>

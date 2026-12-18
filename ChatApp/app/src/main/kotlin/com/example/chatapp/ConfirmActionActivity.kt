@@ -18,6 +18,7 @@ package com.example.chatapp
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
@@ -26,9 +27,14 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.example.chatapp.data.PendingConfirmationRepository
@@ -55,9 +61,19 @@ class ConfirmActionActivity : ComponentActivity() {
         // The PendingAction contract requires the caller to start this activity for result.
         // Refuse to handle confirmation if the calling package or its app info cannot be resolved.
         val callingApp = resolveCallingAppInfo()
-        val id = intent.getStringExtra(EXTRA_REQUEST_ID)
+        val id = intent.getStringExtra(PendingConfirmationRepository.EXTRA_REQUEST_ID)
         val record = id?.let { pendingConfirmationRepository.get(it) }
-        if (callingApp == null || id == null || record == null || record.status != PendingConfirmationRepository.Status.PENDING) {
+        if (callingApp == null) {
+            Log.w(TAG, "Refusing confirmation: calling package or app label could not be resolved.")
+            if (id != null && record?.status == PendingConfirmationRepository.Status.PENDING) {
+                // Consume the burned FLAG_ONE_SHOT request so it does not remain pending.
+                pendingConfirmationRepository.consume(id)
+            }
+            setResult(RESULT_CANCELED)
+            finish()
+            return
+        }
+        if (id == null || record == null || record.status != PendingConfirmationRepository.Status.PENDING) {
             setResult(RESULT_CANCELED)
             finish()
             return
@@ -66,49 +82,22 @@ class ConfirmActionActivity : ComponentActivity() {
 
         setContent {
             ChatAppTheme {
-                val appIconBitmap = remember(callingApp.icon) { callingApp.icon.toBitmap().asImageBitmap() }
-                AlertDialog(
-                    onDismissRequest = { complete(approved = false) },
-                    icon = {
-                        Image(
-                            bitmap = appIconBitmap,
-                            contentDescription = callingApp.label,
-                            modifier = Modifier.size(48.dp),
-                        )
-                    },
-                    title = { Text(text = record.title) },
-                    text = { Text(text = "${callingApp.label} is requesting this action:\n\n${record.message}") },
-                    confirmButton = {
-                        Button(onClick = { complete(approved = true) }) {
-                            Text(text = "Confirm")
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { complete(approved = false) }) {
-                            Text(text = "Cancel")
-                        }
-                    },
+                val iconSizePx = with(LocalDensity.current) { APP_ICON_SIZE.roundToPx() }
+                val appIconBitmap =
+                    remember(callingApp.icon, iconSizePx) {
+                        callingApp.icon.toBitmap(width = iconSizePx, height = iconSizePx).asImageBitmap()
+                    }
+                ConfirmActionDialog(
+                    callerLabel = callingApp.label,
+                    callerIcon = appIconBitmap,
+                    title = record.title,
+                    message = record.message,
+                    onConfirm = { complete(approved = true) },
+                    onDismiss = { complete(approved = false) },
                 )
             }
         }
     }
-
-    private fun resolveCallingAppInfo(): CallingAppInfo? {
-        val callerPackage = callingPackage ?: return null
-        return try {
-            val appInfo = packageManager.getApplicationInfo(callerPackage, 0)
-            val label = packageManager.getApplicationLabel(appInfo).toString().takeIf { it.isNotBlank() } ?: return null
-            val icon = packageManager.getApplicationIcon(appInfo)
-            CallingAppInfo(label = label, icon = icon)
-        } catch (_: PackageManager.NameNotFoundException) {
-            null
-        }
-    }
-
-    private data class CallingAppInfo(
-        val label: String,
-        val icon: Drawable,
-    )
 
     override fun onDestroy() {
         if (!resolved && isFinishing) {
@@ -125,7 +114,77 @@ class ConfirmActionActivity : ComponentActivity() {
         finish()
     }
 
+    private fun resolveCallingAppInfo(): CallingAppInfo? {
+        val callerPackage = callingPackage ?: return null
+        return try {
+            val appInfo = packageManager.getApplicationInfo(callerPackage, 0)
+            val label = packageManager.getApplicationLabel(appInfo).toString().takeIf { it.isNotBlank() } ?: return null
+            val icon = packageManager.getApplicationIcon(appInfo)
+            CallingAppInfo(label = label, icon = icon)
+        } catch (e: PackageManager.NameNotFoundException) {
+            Log.w(TAG, "Failed to resolve calling app info for package: $callerPackage", e)
+            null
+        }
+    }
+
+    private data class CallingAppInfo(
+        val label: String,
+        val icon: Drawable,
+    )
+
     companion object {
-        const val EXTRA_REQUEST_ID = "request_id"
+        private const val TAG = "ConfirmActionActivity"
+        private val APP_ICON_SIZE = 48.dp
+    }
+}
+
+@Composable
+internal fun ConfirmActionDialog(
+    callerLabel: String,
+    callerIcon: ImageBitmap?,
+    title: String,
+    message: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon =
+            callerIcon?.let { icon ->
+                {
+                    Image(
+                        bitmap = icon,
+                        contentDescription = callerLabel,
+                        modifier = Modifier.size(48.dp),
+                    )
+                }
+            },
+        title = { Text(text = title) },
+        text = { Text(text = stringResource(R.string.confirm_action_request_body, callerLabel, message)) },
+        confirmButton = {
+            Button(onClick = onConfirm) {
+                Text(text = stringResource(R.string.confirm_action_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(R.string.confirm_action_cancel))
+            }
+        },
+    )
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun ConfirmActionDialogPreview() {
+    ChatAppTheme {
+        ConfirmActionDialog(
+            callerLabel = "Sample Agent",
+            callerIcon = null,
+            title = "Clear chat history?",
+            message = "Permanently delete 3 messages with Alice Smith?",
+            onConfirm = {},
+            onDismiss = {},
+        )
     }
 }
