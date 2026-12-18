@@ -28,11 +28,12 @@ import androidx.appfunctions.metadata.AppFunctionMetadata
 )
 fun interface AppendDraftMessageSignature {
     /**
-     * Appends or prefills text content into the currently active chat input bar.
+     * Appends or prefills text content into the message input of the chat that is currently open. The
+     * message is only added to the draft and is not sent, so the user can review and send it.
      *
      * @param messageText The text content to prefill or append into the active chat input bar. If text is already present, messageText is appended with a space; otherwise it sets the draft. Cannot be blank.
-     * @return True if the message text was successfully appended to the active chat input bar.
+     * @return The resulting draft message now in the active chat input bar.
      * @throws AppFunctionInvalidArgumentException If messageText is empty or blank.
      */
-    suspend fun appendDraftMessage(messageText: String): Boolean
+    suspend fun appendDraftMessage(messageText: String): String
 }

@@ -16,8 +16,6 @@
 package com.example.chatapp.uicomponents
 
 import android.os.Build
-import android.util.Log
-import androidx.appfunctions.AppFunctionInvalidArgumentException
 import androidx.appfunctions.AppFunctionManager
 import androidx.appfunctions.ExperimentalAppFunctionsApi
 import androidx.compose.foundation.background
@@ -81,13 +79,11 @@ import com.example.chatapp.R
 import com.example.chatapp.appfunctions.AppendDraftMessageSignature
 import com.example.chatapp.data.DisplayMessage
 import com.example.chatapp.util.linkifyString
-import kotlinx.coroutines.CancellationException
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalAppFunctionsApi::class)
 @Composable
 fun ChatScreen(
     recipientId: String,
-    initialDraft: String? = null,
     viewModel: ChatViewModel =
         hiltViewModel(
             key = recipientId,
@@ -104,44 +100,27 @@ fun ChatScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    val appFunctionManager =
+    // Activity-scoped functions exist only on API 37+. The manager and adapter are created once.
+    val appFunctionRegistration =
         remember(context) {
-            if (Build.VERSION.SDK_INT >= 37) AppFunctionManager.getInstance(context) else null
-        }
-    val appendDraftAdapter =
-        remember(appFunctionManager) {
             if (Build.VERSION.SDK_INT >= 37) {
-                appFunctionManager?.getHandleAppFunctionRequestAdapter<AppendDraftMessageSignature>()
+                val manager = AppFunctionManager.getInstance(context)
+                val adapter = manager?.getHandleAppFunctionRequestAdapter<AppendDraftMessageSignature>()
+                if (manager != null && adapter != null) manager to adapter else null
             } else {
                 null
             }
         }
 
-    if (appFunctionManager != null && appendDraftAdapter != null) {
+    // The function is only available while this screen is started. Registration errors are
+    // configuration bugs, so they are not caught here.
+    appFunctionRegistration?.let { (appFunctionManager, appendDraftAdapter) ->
         LaunchedEffect(lifecycleOwner, viewModel) {
-            try {
-                lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                    appFunctionManager.handleAppFunction(
-                        appendDraftAdapter.adapt { text ->
-                            if (text.isBlank()) {
-                                throw AppFunctionInvalidArgumentException("Draft text cannot be empty or blank")
-                            }
-                            viewModel.appendDraft(text)
-                            true
-                        },
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w("ChatScreen", "Failed to handle activity app function", e)
+            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                appFunctionManager.handleAppFunction(
+                    appendDraftAdapter.adapt { text -> viewModel.appendDraft(text) },
+                )
             }
-        }
-    }
-
-    LaunchedEffect(initialDraft) {
-        if (!initialDraft.isNullOrEmpty() && uiState.draftText.isEmpty()) {
-            viewModel.updateDraft(initialDraft)
         }
     }
 
@@ -208,8 +187,7 @@ fun ChatScreen(
                         viewModel.updateDraft(it)
                     },
                     onSendClick = { uris ->
-                        viewModel.sendMessage(uiState.draftText, uris)
-                        viewModel.updateDraft("")
+                        viewModel.sendDraft(uris)
                     },
                     sendEnabled = uiState.botMessageState !is BotMessageState.Generating,
                     modifier =

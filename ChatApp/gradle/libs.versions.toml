@@ -16,6 +16,8 @@ androidxHiltNavigationCompose = "1.4.0"
 ksp = "2.3.13"
 spotless = "8.11.0"
 truth = "1.4.5"
+kotlinxCoroutines = "1.10.1"
+robolectric = "4.16.1"
 coil = "2.7.0"
 wearCompose = "1.7.1"
 wearComposeMaterial3 = "1.7.1"
@@ -49,7 +51,8 @@ hilt-android-core = { group = "com.google.dagger", name = "hilt-android", versio
 hilt-android-testing = { group = "com.google.dagger", name = "hilt-android-testing", version.ref = "hilt" }
 androidx-hilt-navigation-compose = { group = "androidx.hilt", name = "hilt-navigation-compose", version.ref = "androidxHiltNavigationCompose" }
 kotlinTest = { group = "org.jetbrains.kotlin", name = "kotlin-test", version.ref = "kotlin" }
-kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version = "1.10.1" }
+kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "kotlinxCoroutines" }
+robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 truth = { group = "com.google.truth", name = "truth", version.ref = "truth" }
 coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
 androidx-wear-compose-material = { group = "androidx.wear.compose", name = "compose-material", version.ref = "wearCompose" }

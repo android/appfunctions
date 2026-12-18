@@ -15,6 +15,7 @@
  */
 package com.example.chatapp
 
+import androidx.appfunctions.AppFunctionInvalidArgumentException
 import androidx.lifecycle.SavedStateHandle
 import com.example.chatapp.data.CallManager
 import com.example.chatapp.data.DisplayMessage
@@ -32,34 +33,27 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
+import org.junit.Assert.assertThrows
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.InputStream
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class ChatViewModelTest {
     private val testDispatcher = UnconfinedTestDispatcher()
-    private lateinit var savedStateHandle: SavedStateHandle
+    private val recipientsRepository = RecipientsRepository()
+    private val messageRepository = FakeMessageRepository()
     private lateinit var viewModel: ChatViewModel
 
     @Before
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
-        savedStateHandle = SavedStateHandle()
-        val recipientsRepository = RecipientsRepository()
-        val callManager = CallManager(recipientsRepository)
-        val messageRepository = FakeMessageRepository()
-        val wallpaperRepository = FakeWallpaperRepository()
-
-        viewModel =
-            ChatViewModel(
-                recipientId = "1",
-                savedStateHandle = savedStateHandle,
-                messageRepository = messageRepository,
-                callManager = callManager,
-                recipientsRepository = recipientsRepository,
-                wallpaperRepository = wallpaperRepository,
-            )
+        viewModel = createViewModel()
     }
 
     @After
@@ -68,43 +62,140 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun updateDraft_updatesDraftText() {
+    fun updateDraft_updatesDraftTextImmediately() {
         viewModel.updateDraft("Hello")
 
-        assertThat(savedStateHandle.get<String>("key_draft_text")).isEqualTo("Hello")
+        assertThat(viewModel.uiState.value.draftText).isEqualTo("Hello")
     }
 
     @Test
     fun appendDraft_onEmptyDraft_setsTrimmedText() {
         viewModel.appendDraft("  Hello World  ")
 
-        assertThat(savedStateHandle.get<String>("key_draft_text")).isEqualTo("Hello World")
+        assertThat(viewModel.uiState.value.draftText).isEqualTo("Hello World")
     }
 
     @Test
     fun appendDraft_onExistingDraft_appendsTextWithSpace() {
-        savedStateHandle["key_draft_text"] = "Hello"
+        viewModel.updateDraft("Hello")
 
-        viewModel.appendDraft("World")
+        val result = viewModel.appendDraft("World")
 
-        assertThat(savedStateHandle.get<String>("key_draft_text")).isEqualTo("Hello World")
+        assertThat(viewModel.uiState.value.draftText).isEqualTo("Hello World")
+        assertThat(result).isEqualTo("Hello World")
     }
 
     @Test
     fun appendDraft_withTrailingSpaces_trimsTrailingSpacesBeforeAppending() {
-        savedStateHandle["key_draft_text"] = "Hello   "
+        viewModel.updateDraft("Hello   ")
 
         viewModel.appendDraft("World")
 
-        assertThat(savedStateHandle.get<String>("key_draft_text")).isEqualTo("Hello World")
+        assertThat(viewModel.uiState.value.draftText).isEqualTo("Hello World")
     }
 
     @Test
-    fun appendDraft_withBlankInput_onEmptyDraft_remainsEmpty() {
-        viewModel.appendDraft("   ")
+    fun appendDraft_withSurroundingSpaces_doesNotInsertDoubleSpace() {
+        viewModel.updateDraft("Hello ")
 
-        assertThat(savedStateHandle.get<String>("key_draft_text")).isEqualTo("")
+        viewModel.appendDraft(" World ")
+
+        assertThat(viewModel.uiState.value.draftText).isEqualTo("Hello World")
     }
+
+    @Test
+    fun appendDraft_withBlankInput_throwsAndKeepsEmptyDraft() {
+        assertThrows(AppFunctionInvalidArgumentException::class.java) { viewModel.appendDraft("   ") }
+
+        assertThat(viewModel.uiState.value.draftText).isEmpty()
+    }
+
+    @Test
+    fun appendDraft_withBlankInput_onExistingDraft_throwsAndKeepsDraft() {
+        viewModel.updateDraft("Hello")
+
+        assertThrows(AppFunctionInvalidArgumentException::class.java) { viewModel.appendDraft("   ") }
+
+        assertThat(viewModel.uiState.value.draftText).isEqualTo("Hello")
+    }
+
+    @Test
+    fun draft_withoutInitialDraft_startsEmpty() {
+        assertThat(viewModel.uiState.value.draftText).isEmpty()
+    }
+
+    @Test
+    fun draft_withInitialDraftArgument_isSeededFromIt() {
+        viewModel = createViewModel(SavedStateHandle(mapOf(ChatViewModel.ARG_INITIAL_DRAFT to "Running late")))
+
+        assertThat(viewModel.uiState.value.draftText).isEqualTo("Running late")
+    }
+
+    @Test
+    fun draft_isRestoredWhenViewModelIsRecreated() {
+        val savedStateHandle = SavedStateHandle()
+        viewModel = createViewModel(savedStateHandle)
+        viewModel.updateDraft("Typed by the user")
+
+        viewModel = createViewModel(savedStateHandle)
+
+        assertThat(viewModel.uiState.value.draftText).isEqualTo("Typed by the user")
+    }
+
+    @Test
+    fun draft_restoredDraftWinsOverInitialDraftArgument() {
+        val savedStateHandle = SavedStateHandle(mapOf(ChatViewModel.ARG_INITIAL_DRAFT to "Running late"))
+        viewModel = createViewModel(savedStateHandle)
+        viewModel.updateDraft("Edited by the user")
+
+        viewModel = createViewModel(savedStateHandle)
+
+        assertThat(viewModel.uiState.value.draftText).isEqualTo("Edited by the user")
+    }
+
+    @Test
+    fun draft_clearedDraftIsNotSeededAgainWhenViewModelIsRecreated() {
+        val savedStateHandle = SavedStateHandle(mapOf(ChatViewModel.ARG_INITIAL_DRAFT to "Running late"))
+        viewModel = createViewModel(savedStateHandle)
+        viewModel.updateDraft("")
+
+        // A recreated ViewModel is given the same saved state, including the navigation argument.
+        viewModel = createViewModel(savedStateHandle)
+
+        assertThat(viewModel.uiState.value.draftText).isEmpty()
+    }
+
+    @Test
+    fun sendDraft_sendsTheDraftAndClearsIt() {
+        viewModel.updateDraft("Hello")
+
+        viewModel.sendDraft()
+
+        assertThat(viewModel.uiState.value.draftText).isEmpty()
+        assertThat(viewModel.uiState.value.messages.map { it.content }).contains("Hello")
+    }
+
+    @Test
+    fun sendDraft_clearsTheSavedDraft() {
+        val savedStateHandle = SavedStateHandle()
+        viewModel = createViewModel(savedStateHandle)
+        viewModel.updateDraft("Hello")
+
+        viewModel.sendDraft()
+
+        viewModel = createViewModel(savedStateHandle)
+        assertThat(viewModel.uiState.value.draftText).isEmpty()
+    }
+
+    private fun createViewModel(savedStateHandle: SavedStateHandle = SavedStateHandle()) =
+        ChatViewModel(
+            recipientId = "1",
+            savedStateHandle = savedStateHandle,
+            messageRepository = messageRepository,
+            callManager = CallManager(recipientsRepository),
+            recipientsRepository = recipientsRepository,
+            wallpaperRepository = FakeWallpaperRepository(),
+        )
 
     private class FakeMessageRepository : MessageRepository {
         private val messages = MutableStateFlow<Map<String, List<DisplayMessage>>>(emptyMap())
