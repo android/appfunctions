@@ -60,7 +60,6 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
 
     /**
      * Search for message recipients or chat groups by name or email.
-     * Required workflow: Call this before "send" or "makeCall" to obtain a valid endpointValue (unique ID).
      *
      * @param query Search string for contact name, email, or group name. Throws [AppFunctionInvalidArgumentException] if empty.
      * @param contactType Filter results by entity type. Accepts "INDIVIDUAL", "GROUP", or "ANY".
@@ -155,7 +154,6 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
 
     /**
      * Fetch details for sending a message before execution.
-     * Required workflow: Call "searchContacts" first to obtain a valid endpointValue.
      *
      * @param endpointValue The unique identifier for the recipient or group obtained from searchContacts.
      * @param messageBody The text content of the message to send. Cannot be empty or blank.
@@ -236,7 +234,6 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
 
     /**
      * Send a text message with optional image attachments to an individual contact or group.
-     * Required workflow: Call "searchContacts" first to obtain a valid endpointValue.
      *
      * @param endpointValue The unique identifier for the recipient or group obtained from searchContacts.
      * @param messageBody The text content of the message to send. Cannot be empty or blank.
@@ -279,7 +276,6 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
 
     /**
      * Initiate a voice call with an individual contact or group.
-     * Required workflow: Call "searchContacts" first to obtain a valid endpointValue.
      *
      * @param endpointValue The unique identifier for the recipient or group obtained from searchContacts.
      * @return A [PendingIntent] that launches the call activity in the application UI.
@@ -296,9 +292,9 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
         callManager.startCall(recipient.id)
 
         return PendingIntent.getActivity(
-            this,
+            this@BaseChatAppFunctionService,
             0,
-            Intent().setClassName(this, "com.example.chatapp.MainActivity")
+            Intent().setClassName(this@BaseChatAppFunctionService, "com.example.chatapp.MainActivity")
                 .apply { putExtra("nav_route", "call/${recipient.id}") },
             PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -332,6 +328,25 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
     }
 
     /**
+     * Deletes chat messages matching a text query, optionally for a specific contact or group.
+     *
+     * @param query The text string to search for and delete. Cannot be empty.
+     * @param endpointValue Optional unique identifier of the contact or group to restrict deletion to.
+     * @return True if matching messages were deleted, false if no matching messages were found.
+     * @throws AppFunctionInvalidArgumentException If the query is blank.
+     */
+    @AppFunctionDeclaration(isEnabled = false, isDescribedByKDoc = true)
+    suspend fun deleteMessage(
+        query: String,
+        endpointValue: String? = null,
+    ): Boolean {
+        if (query.isBlank()) {
+            throw AppFunctionInvalidArgumentException("Query cannot be empty")
+        }
+        return messageRepository.deleteMessage(query, endpointValue)
+    }
+
+    /**
      * Search for messages containing a query string, optionally filtered by a specific recipient.
      *
      * @param query The text to search for within message bodies. Cannot be empty.
@@ -339,7 +354,7 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
      * @return List of [MessagesSearchResult] matching the query.
      * @throws AppFunctionInvalidArgumentException If the query is blank.
      */
-    @AppFunctionDeclaration(isDescribedByKDoc = true)
+    @AppFunctionDeclaration(isEnabled = false, isDescribedByKDoc = true)
     suspend fun searchMessages(
         query: String,
         endpointValue: String? = null,
@@ -408,5 +423,18 @@ abstract class BaseChatAppFunctionService : AppFunctionService() {
             } else {
                 "Me"
             }
+    }
+
+    companion object {
+        const val FUNCTION_ID_DELETE_MESSAGE =
+            "com.example.chatapp.appfunctions.BaseChatAppFunctionService#deleteMessage"
+        const val FUNCTION_ID_SEARCH_MESSAGES =
+            "com.example.chatapp.appfunctions.BaseChatAppFunctionService#searchMessages"
+
+        val ADVANCED_FUNCTION_IDS =
+            setOf(
+                FUNCTION_ID_DELETE_MESSAGE,
+                FUNCTION_ID_SEARCH_MESSAGES,
+            )
     }
 }
