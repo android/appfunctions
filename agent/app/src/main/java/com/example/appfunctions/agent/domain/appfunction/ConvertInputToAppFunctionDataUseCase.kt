@@ -113,7 +113,7 @@ class ConvertInputToAppFunctionDataUseCase
                     }
                 }
                 is AppFunctionObjectTypeMetadata -> {
-                    val objData = toAppFunctionData(dataType, value, components)
+                    val objData = toAppFunctionData(dataType, value, components, name)
                     builder.setAppFunctionData(name, objData)
                 }
                 is AppFunctionArrayTypeMetadata -> {
@@ -124,7 +124,7 @@ class ConvertInputToAppFunctionDataUseCase
                     val objectType =
                         components.dataTypes[referenceKey] as? AppFunctionObjectTypeMetadata
                     if (objectType != null) {
-                        val objData = toAppFunctionData(objectType, value, components)
+                        val objData = toAppFunctionData(objectType, value, components, name)
                         builder.setAppFunctionData(name, objData)
                     }
                 }
@@ -135,6 +135,7 @@ class ConvertInputToAppFunctionDataUseCase
             objectType: AppFunctionObjectTypeMetadata,
             value: Any,
             components: AppFunctionComponentsMetadata,
+            parameter: String,
         ): AppFunctionData {
             if (objectType.qualifiedName == "android.net.Uri" && value is String) {
                 val uriPropertyName = objectType.properties.keys.firstOrNull() ?: "uri"
@@ -142,12 +143,17 @@ class ConvertInputToAppFunctionDataUseCase
                     .setString(uriPropertyName, value)
                     .build()
             }
-            return convertObject(objectType, value as Map<String, Any>, components)
+            val values =
+                value as? Map<*, *>
+                    ?: throw IllegalArgumentException(
+                        "Parameter '$parameter' expects an object but got ${value.javaClass.simpleName}",
+                    )
+            return convertObject(objectType, values, components)
         }
 
         private fun convertObject(
             objectType: AppFunctionObjectTypeMetadata,
-            values: Map<String, Any>,
+            values: Map<*, *>,
             components: AppFunctionComponentsMetadata,
         ): AppFunctionData {
             val builder = AppFunctionData.Builder(objectType, components)
@@ -207,8 +213,8 @@ class ConvertInputToAppFunctionDataUseCase
                 }
                 is AppFunctionObjectTypeMetadata -> {
                     val dataList =
-                        values.map { item ->
-                            toAppFunctionData(itemType, item, components)
+                        values.mapIndexed { index, item ->
+                            toAppFunctionData(itemType, item, components, "$name[$index]")
                         }
                     builder.setAppFunctionDataList(name, dataList)
                 }
@@ -218,8 +224,13 @@ class ConvertInputToAppFunctionDataUseCase
                         components.dataTypes[referenceKey] as? AppFunctionObjectTypeMetadata
                     if (objectType != null) {
                         val dataList =
-                            values.map { item ->
-                                toAppFunctionData(objectType, item, components)
+                            values.mapIndexed { index, item ->
+                                toAppFunctionData(
+                                    objectType,
+                                    item,
+                                    components,
+                                    "$name[$index]",
+                                )
                             }
                         builder.setAppFunctionDataList(name, dataList)
                     }
