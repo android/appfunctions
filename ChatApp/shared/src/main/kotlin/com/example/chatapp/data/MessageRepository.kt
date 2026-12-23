@@ -74,11 +74,11 @@ interface MessageRepository {
     suspend fun sendToBot(text: String): String
 
     /**
-     * Deletes a message matching a query string.
+     * Deletes all messages matching a query string.
      *
      * @param query Text content to match for deletion.
-     * @param recipientId Optional recipient ID filter.
-     * @return True if a message was deleted.
+     * @param recipientId Optional recipient ID filter; if null, deletes matching messages across all chats.
+     * @return True if any messages were deleted.
      */
     suspend fun deleteMessage(
         query: String,

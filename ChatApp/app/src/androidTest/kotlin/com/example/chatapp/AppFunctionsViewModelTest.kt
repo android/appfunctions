@@ -16,17 +16,14 @@
 package com.example.chatapp
 
 import android.app.Application
-import android.os.UserManager
 import androidx.appfunctions.AppFunctionManager
 import androidx.appfunctions.AppFunctionName
-import androidx.appfunctions.AppFunctionSearchSpec
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.chatapp.appfunctions.ChatAppFunctionService
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -39,7 +36,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import kotlin.test.fail
 
 @RunWith(AndroidJUnit4::class)
 class AppFunctionsViewModelTest {
@@ -51,7 +47,7 @@ class AppFunctionsViewModelTest {
     fun setUp() {
         application = ApplicationProvider.getApplicationContext()
         appFunctionManager = checkNotNull(AppFunctionManager.getInstance(application))
-        runBlocking { awaitAppFunctionsReady() }
+        runBlocking { awaitAppFunctionsReady(application, appFunctionManager, FUNCTION_ID) }
         viewModel = AppFunctionsViewModel(application, appFunctionManager)
     }
 
@@ -111,47 +107,6 @@ class AppFunctionsViewModelTest {
             assertThat(baselineShortNames).containsNoneIn(advancedShortNames)
         }
 
-    /**
-     * Right after boot the platform rejects AppFunctions calls until the user is unlocked, and after
-     * install it indexes the app's functions asynchronously. The ViewModel makes these calls in
-     * the background, where a failure would surface in a later test, so wait until they succeed.
-     */
-    private suspend fun awaitAppFunctionsReady() {
-        val userManager = checkNotNull(application.getSystemService(UserManager::class.java))
-        val searchSpec = AppFunctionSearchSpec(packageNames = setOf(application.packageName))
-        var unmet = "no check finished"
-        var lastError: Exception? = null
-        val ready =
-            withTimeoutOrNull(READY_TIMEOUT_MS) {
-                while (true) {
-                    try {
-                        unmet =
-                            when {
-                                !userManager.isUserUnlocked -> "user is not unlocked"
-                                appFunctionManager.searchAppFunctions(searchSpec).none { it.id == FUNCTION_ID } ->
-                                    "$FUNCTION_ID is not indexed"
-                                appFunctionManager.getAppFunctionStates(listOf(functionName)).isEmpty() ->
-                                    "$FUNCTION_ID has no state"
-                                else -> {
-                                    // Collecting registers an observer, which the platform can also reject.
-                                    withTimeoutOrNull(OBSERVER_PROBE_MS) { appFunctionManager.observeAppFunctions().first() }
-                                    break
-                                }
-                            }
-                        lastError = null
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: IllegalStateException) {
-                        lastError = e
-                    } catch (e: IllegalArgumentException) {
-                        lastError = e
-                    }
-                    delay(POLL_INTERVAL_MS)
-                }
-            }
-        if (ready == null) fail("AppFunctions not ready after $READY_TIMEOUT_MS ms: ${lastError ?: unmet}", lastError)
-    }
-
     private suspend fun awaitEnabledState(expected: Boolean) {
         val reached =
             withTimeoutOrNull(STATE_TIMEOUT_MS) {
@@ -169,9 +124,7 @@ class AppFunctionsViewModelTest {
 
     private companion object {
         const val FUNCTION_ID = ChatAppFunctionService.FUNCTION_ID_SEARCH_CONTACTS
-        const val READY_TIMEOUT_MS = 60_000L
         const val STATE_TIMEOUT_MS = 10_000L
-        const val OBSERVER_PROBE_MS = 500L
         const val POLL_INTERVAL_MS = 200L
     }
 }

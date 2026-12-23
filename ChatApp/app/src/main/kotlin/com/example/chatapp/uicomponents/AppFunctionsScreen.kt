@@ -49,11 +49,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.chatapp.AppFunctionInfo
 import com.example.chatapp.AppFunctionsViewModel
 import com.example.chatapp.R
+import com.example.chatapp.ui.theme.ChatAppTheme
 
 /**
  * A screen that displays the list of available app functions and allows toggling their enabled state.
@@ -71,30 +74,10 @@ fun AppFunctionsScreen(
     var showAdvancedDialog by rememberSaveable { mutableStateOf(false) }
 
     if (showAdvancedDialog) {
-        AlertDialog(
-            onDismissRequest = { showAdvancedDialog = false },
-            title = { Text(stringResource(R.string.advanced_features_title)) },
-            text = {
-                if (uiState.advancedFunctions.isEmpty()) {
-                    Text(stringResource(R.string.no_advanced_functions))
-                } else {
-                    LazyColumn {
-                        items(uiState.advancedFunctions) { function ->
-                            AppFunctionItem(
-                                id = function.id,
-                                isEnabled = function.isEnabled,
-                                description = function.description,
-                                onToggle = { enabled -> viewModel.toggleFunction(function.id, enabled) },
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showAdvancedDialog = false }) {
-                    Text(stringResource(R.string.close))
-                }
-            },
+        AdvancedFeaturesDialog(
+            advancedFunctions = uiState.advancedFunctions,
+            onToggle = viewModel::toggleFunction,
+            onDismiss = { showAdvancedDialog = false },
         )
     }
 
@@ -138,44 +121,9 @@ fun AppFunctionsScreen(
                 contentPadding = innerPadding,
             ) {
                 item {
-                    Card(
+                    AdvancedFeaturesCard(
                         onClick = { showAdvancedDialog = true },
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                        colors =
-                            CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            ),
-                    ) {
-                        Row(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = stringResource(R.string.advanced_features_title),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                )
-                                Text(
-                                    text = stringResource(R.string.advanced_features_subtext),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = stringResource(R.string.open_advanced_features),
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
-                        }
-                    }
+                    )
                 }
 
                 item {
@@ -241,6 +189,116 @@ fun AppFunctionItem(
         Switch(
             checked = isEnabled,
             onCheckedChange = onToggle,
+        )
+    }
+}
+
+@Composable
+internal fun AdvancedFeaturesCard(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        onClick = onClick,
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+        colors =
+            CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            ),
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.advanced_features_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                Text(
+                    text = stringResource(R.string.advanced_features_subtext),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = stringResource(R.string.open_advanced_features),
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun AdvancedFeaturesDialog(
+    advancedFunctions: List<AppFunctionInfo>,
+    onToggle: (id: String, enabled: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.advanced_features_title)) },
+        text = {
+            if (advancedFunctions.isEmpty()) {
+                Text(stringResource(R.string.no_advanced_functions))
+            } else {
+                LazyColumn {
+                    items(advancedFunctions, key = { it.id }) { function ->
+                        AppFunctionItem(
+                            id = function.id,
+                            isEnabled = function.isEnabled,
+                            description = function.description,
+                            onToggle = { enabled -> onToggle(function.id, enabled) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.close))
+            }
+        },
+    )
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun AdvancedFeaturesCardPreview() {
+    ChatAppTheme {
+        AdvancedFeaturesCard(onClick = {})
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun AdvancedFeaturesDialogPreview() {
+    ChatAppTheme {
+        AdvancedFeaturesDialog(
+            advancedFunctions =
+                listOf(
+                    AppFunctionInfo(
+                        id = "com.example.chatapp.appfunctions.BaseChatAppFunctionService#deleteMessage",
+                        isEnabled = false,
+                        description = "Deletes chat messages matching a text query.",
+                    ),
+                    AppFunctionInfo(
+                        id = "com.example.chatapp.appfunctions.BaseChatAppFunctionService#searchMessages",
+                        isEnabled = true,
+                        description = "Search for messages containing a query string.",
+                    ),
+                ),
+            onToggle = { _, _ -> },
+            onDismiss = {},
         )
     }
 }
