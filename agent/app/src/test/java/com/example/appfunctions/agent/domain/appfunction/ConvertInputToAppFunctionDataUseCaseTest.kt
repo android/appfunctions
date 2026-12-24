@@ -28,6 +28,7 @@ import androidx.appfunctions.metadata.AppFunctionParameterMetadata
 import androidx.appfunctions.metadata.AppFunctionReferenceTypeMetadata
 import androidx.appfunctions.metadata.AppFunctionStringTypeMetadata
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -306,4 +307,93 @@ class ConvertInputToAppFunctionDataUseCaseTest {
         val uriData = dataList?.first()
         assertEquals("content://com.example/file.jpg", uriData?.getString("uri"))
     }
+
+    @Test
+    fun convert_objectArrayWithNonObjectElement_returnsFailureNamingParameterAndElement() {
+        val objectType = itemObjectType()
+        val parameters =
+            listOf(
+                AppFunctionParameterMetadata(
+                    name = "items",
+                    isRequired = true,
+                    dataType = AppFunctionArrayTypeMetadata(itemType = objectType, isNullable = false),
+                ),
+            )
+        val inputs = mapOf("items" to listOf("a"))
+
+        val result = useCase(parameters, components, inputs)
+
+        assertTrue(result.isFailure)
+        val error = result.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException)
+        assertTrue(error?.message?.contains("'items[0]'") == true)
+        assertTrue(error?.message?.contains("expects an object") == true)
+    }
+
+    @Test
+    fun convert_objectParameterWithNonObjectValue_returnsFailureNamingParameter() {
+        val parameters =
+            listOf(
+                AppFunctionParameterMetadata(
+                    name = "obj",
+                    isRequired = true,
+                    dataType = itemObjectType(),
+                ),
+            )
+        val inputs = mapOf("obj" to 1)
+
+        val result = useCase(parameters, components, inputs)
+
+        assertTrue(result.isFailure)
+        val error = result.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException)
+        assertTrue(error?.message?.contains("'obj'") == true)
+        assertTrue(error?.message?.contains("expects an object") == true)
+    }
+
+    @Test
+    fun convert_referenceArrayWithNonObjectElement_returnsFailureNamingParameterAndElement() {
+        val objectType = itemObjectType()
+        val componentsWithTypes =
+            AppFunctionComponentsMetadata(
+                dataTypes = mapOf("RefType" to objectType),
+            )
+        val parameters =
+            listOf(
+                AppFunctionParameterMetadata(
+                    name = "attachments",
+                    isRequired = true,
+                    dataType =
+                        AppFunctionArrayTypeMetadata(
+                            itemType = AppFunctionReferenceTypeMetadata("RefType", false),
+                            isNullable = false,
+                        ),
+                ),
+            )
+        val inputs =
+            mapOf(
+                "attachments" to
+                    listOf(
+                        mapOf("prop1" to "ok"),
+                        mapOf("prop1" to 1),
+                        "not_an_object",
+                    ),
+            )
+
+        val result = useCase(parameters, componentsWithTypes, inputs)
+
+        assertTrue(result.isFailure)
+        val error = result.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException)
+        assertTrue(error?.message?.contains("'attachments[2]'") == true)
+        assertTrue(error?.message?.contains("expects an object") == true)
+    }
+
+    private fun itemObjectType() =
+        AppFunctionObjectTypeMetadata(
+            properties = mapOf("prop1" to AppFunctionStringTypeMetadata(false)),
+            required = listOf("prop1"),
+            qualifiedName = null,
+            isNullable = false,
+        )
 }
