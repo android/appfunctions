@@ -18,6 +18,8 @@ package com.example.chatapp.data
 import com.example.chatapp.appfunctions.ChatGroup
 import com.example.chatapp.appfunctions.ContactSearchResult
 import com.example.chatapp.appfunctions.Recipient
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -42,17 +44,21 @@ class RecipientsRepository
                 Recipient(id = "7", name = "Bob Johnson", email = "bob2@example.com"),
             )
 
+        private val nextGroupId = AtomicInteger(3)
+
         private val groups =
-            listOf(
-                ChatGroup(
-                    id = "g1",
-                    name = "Work Friends",
-                    recipients = recipients.take(3),
-                ),
-                ChatGroup(
-                    id = "g2",
-                    name = "Family",
-                    recipients = recipients.takeLast(2),
+            CopyOnWriteArrayList(
+                listOf(
+                    ChatGroup(
+                        id = "g1",
+                        name = "Work Friends",
+                        recipients = recipients.take(3),
+                    ),
+                    ChatGroup(
+                        id = "g2",
+                        name = "Family",
+                        recipients = recipients.takeLast(2),
+                    ),
                 ),
             )
 
@@ -71,7 +77,45 @@ class RecipientsRepository
          * @return A list of all [ChatGroup] objects.
          */
         fun getAllGroups(): List<ChatGroup> {
-            return groups
+            return groups.toList()
+        }
+
+        /**
+         * Finds recipients matching [query] by exact ID, name, or email (case-insensitive).
+         */
+        fun findRecipientsByQuery(query: String): List<Recipient> {
+            val trimmed = query.trim()
+            if (trimmed.isEmpty()) return emptyList()
+            val byId = recipients.singleOrNull { it.id == trimmed }
+            if (byId != null) return listOf(byId)
+            return recipients.filter {
+                it.name.contains(trimmed, ignoreCase = true) ||
+                    it.email.contains(trimmed, ignoreCase = true)
+            }
+        }
+
+        /**
+         * Creates and stores a new [ChatGroup] with the given [name] and [recipientIds].
+         *
+         * @throws IllegalArgumentException If any ID in [recipientIds] does not match a known recipient.
+         */
+        fun createGroup(
+            name: String,
+            recipientIds: List<String>,
+        ): ChatGroup {
+            val members =
+                recipientIds.map { id ->
+                    getRecipientById(id)
+                        ?: throw IllegalArgumentException("Unknown recipient ID: $id")
+                }
+            val group =
+                ChatGroup(
+                    id = "g${nextGroupId.getAndIncrement()}",
+                    name = name,
+                    recipients = members,
+                )
+            groups.add(group)
+            return group
         }
 
         /**

@@ -84,6 +84,18 @@ interface MessageRepository {
         query: String,
         recipientId: String? = null,
     ): Boolean
+
+    /**
+     * Clears messages for a specific recipient.
+     *
+     * @param recipientId The unique identifier of the recipient or group.
+     * @param mediaOnly If true, clears only messages containing image attachments; otherwise clears all messages.
+     * @return The number of messages removed.
+     */
+    suspend fun clearMessages(
+        recipientId: String,
+        mediaOnly: Boolean = false,
+    ): Int
 }
 
 @Singleton
@@ -185,6 +197,26 @@ class MessageRepositoryImpl
                     newMap
                 }
                 deletedAny
+            }
+
+        override suspend fun clearMessages(
+            recipientId: String,
+            mediaOnly: Boolean,
+        ): Int =
+            withContext(ioDispatcher) {
+                var removedCount = 0
+                inMemoryMessages.update { currentMap ->
+                    val currentMessages = currentMap[recipientId] ?: emptyList()
+                    val remaining =
+                        if (mediaOnly) {
+                            currentMessages.filter { it.images.isEmpty() }
+                        } else {
+                            emptyList()
+                        }
+                    removedCount = currentMessages.size - remaining.size
+                    currentMap + (recipientId to remaining)
+                }
+                removedCount
             }
     }
 
