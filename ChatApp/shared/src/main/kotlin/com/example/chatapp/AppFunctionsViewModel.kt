@@ -21,7 +21,9 @@ import androidx.appfunctions.AppFunctionManager
 import androidx.appfunctions.AppFunctionSearchSpec
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.chatapp.appfunctions.BaseChatAppFunctionService
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -32,6 +34,7 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 
 /**
@@ -73,7 +76,8 @@ class AppFunctionsViewModel
         application: Application,
         private val appFunctionManager: AppFunctionManager?,
     ) : AndroidViewModel(application) {
-        private val localOverrides = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+        private val toggleSequence = AtomicLong(0L)
+        private val localOverrides = MutableStateFlow<Map<String, Pair<Long, Boolean>>>(emptyMap())
 
         val uiState: StateFlow<AppFunctionsUiState> =
             combine(
@@ -89,7 +93,7 @@ class AppFunctionsViewModel
 
         private suspend fun loadAppFunctions(
             packageName: String,
-            overrides: Map<String, Boolean> = emptyMap(),
+            overrides: Map<String, Pair<Long, Boolean>> = emptyMap(),
         ): AppFunctionsUiState {
             if (appFunctionManager == null) return AppFunctionsUiState()
             val functions =
@@ -104,9 +108,9 @@ class AppFunctionsViewModel
             val functionInfos =
                 functions
                     .map {
-                        val isDefaultOff = it.id in ADVANCED_FUNCTION_IDS
+                        val isDefaultOff = it.id in BaseChatAppFunctionService.ADVANCED_FUNCTION_IDS
                         val osEnabled = statesByName[it.name]?.isEnabled ?: !isDefaultOff
-                        val effectiveEnabled = overrides[it.id] ?: osEnabled
+                        val effectiveEnabled = overrides[it.id]?.second ?: osEnabled
                         AppFunctionInfo(
                             id = it.id,
                             isEnabled = effectiveEnabled,
@@ -116,7 +120,7 @@ class AppFunctionsViewModel
 
             val (advanced, baseline) =
                 functionInfos.partition { info ->
-                    info.id in ADVANCED_FUNCTION_IDS
+                    info.id in BaseChatAppFunctionService.ADVANCED_FUNCTION_IDS
                 }
 
             return AppFunctionsUiState(
@@ -136,7 +140,8 @@ class AppFunctionsViewModel
             id: String,
             enabled: Boolean,
         ) {
-            localOverrides.update { it + (id to enabled) }
+            val token = toggleSequence.incrementAndGet()
+            localOverrides.update { it + (id to (token to enabled)) }
             viewModelScope.launch {
                 try {
                     val newState =
@@ -146,26 +151,19 @@ class AppFunctionsViewModel
                             AppFunctionManager.APP_FUNCTION_STATE_DISABLED
                         }
                     appFunctionManager?.setAppFunctionEnabled(id, newState)
-                } catch (e: kotlinx.coroutines.CancellationException) {
+                } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w("AppFunctionsViewModel", "Failed to set app function enabled state for $id", e)
+                    Log.w(TAG, "Failed to set app function enabled state for $id", e)
                 } finally {
-                    localOverrides.update { it - id }
+                    localOverrides.update { current ->
+                        if (current[id]?.first == token) current - id else current
+                    }
                 }
             }
         }
 
-        companion object {
-            const val FUNCTION_ID_DELETE_MESSAGE =
-                "com.example.chatapp.appfunctions.BaseChatAppFunctionService#deleteMessage"
-            const val FUNCTION_ID_SEARCH_MESSAGES =
-                "com.example.chatapp.appfunctions.BaseChatAppFunctionService#searchMessages"
-
-            val ADVANCED_FUNCTION_IDS =
-                setOf(
-                    FUNCTION_ID_DELETE_MESSAGE,
-                    FUNCTION_ID_SEARCH_MESSAGES,
-                )
+        private companion object {
+            const val TAG = "AppFunctionsViewModel"
         }
     }

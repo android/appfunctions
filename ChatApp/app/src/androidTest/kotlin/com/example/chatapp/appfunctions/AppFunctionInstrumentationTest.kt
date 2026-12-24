@@ -16,7 +16,6 @@
 package com.example.chatapp.appfunctions
 
 import android.content.Context
-import android.os.UserManager
 import androidx.appfunctions.AppFunctionCancelledException
 import androidx.appfunctions.AppFunctionData
 import androidx.appfunctions.AppFunctionDeniedException
@@ -26,7 +25,6 @@ import androidx.appfunctions.AppFunctionElicitationResponse
 import androidx.appfunctions.AppFunctionInputRequiredException
 import androidx.appfunctions.AppFunctionInvalidArgumentException
 import androidx.appfunctions.AppFunctionManager
-import androidx.appfunctions.AppFunctionName
 import androidx.appfunctions.AppFunctionSearchSpec
 import androidx.appfunctions.ExecuteAppFunctionRequest
 import androidx.appfunctions.ExecuteAppFunctionResponse
@@ -39,17 +37,15 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.chatapp.MainActivity
+import com.example.chatapp.awaitAppFunctionsReady
 import com.example.chatapp.data.DisplayMessage
 import com.example.chatapp.data.MessageRepository
 import com.example.chatapp.data.RecipientsRepository
 import com.google.common.truth.Truth.assertThat
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Before
@@ -58,7 +54,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import javax.inject.Inject
 import kotlin.test.assertIs
-import kotlin.test.fail
 
 /**
  * Instrumented test for AppFunctions executing via AppFunctionManager.
@@ -83,7 +78,7 @@ class AppFunctionInstrumentationTest {
     @Before
     fun setUp() {
         hiltRule.inject()
-        runBlocking { awaitAppFunctionsReady() }
+        runBlocking { awaitAppFunctionsReady(context, appFunctionManager) }
     }
 
     @OptIn(ExperimentalAppFunctionsApi::class)
@@ -555,49 +550,6 @@ class AppFunctionInstrumentationTest {
 
     private fun JSONArray.toStringList(): List<String> = (0 until length()).map { getString(it) }
 
-    /**
-     * Right after boot the platform rejects AppFunctions calls until the user is unlocked, and after
-     * install it indexes the app's functions asynchronously. Wait until they succeed to prevent flaky
-     * initialization failures on fresh emulator runs.
-     */
-    private suspend fun awaitAppFunctionsReady() {
-        val userManager = checkNotNull(context.getSystemService(UserManager::class.java))
-        val searchSpec = AppFunctionSearchSpec(packageNames = setOf(context.packageName))
-        var unmet = "no check finished"
-        var lastError: Exception? = null
-        val ready =
-            withTimeoutOrNull(READY_TIMEOUT_MS) {
-                while (true) {
-                    try {
-                        unmet =
-                            when {
-                                !userManager.isUserUnlocked -> "user is not unlocked"
-                                appFunctionManager.searchAppFunctions(searchSpec).none { it.id == FUNCTION_ID } ->
-                                    "$FUNCTION_ID is not indexed"
-                                appFunctionManager.getAppFunctionStates(listOf(functionName)).isEmpty() ->
-                                    "$FUNCTION_ID has no state"
-                                else -> {
-                                    withTimeoutOrNull(OBSERVER_PROBE_MS) { appFunctionManager.observeAppFunctions().first() }
-                                    break
-                                }
-                            }
-                        lastError = null
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: IllegalStateException) {
-                        lastError = e
-                    } catch (e: IllegalArgumentException) {
-                        lastError = e
-                    }
-                    delay(POLL_INTERVAL_MS)
-                }
-            }
-        if (ready == null) fail("AppFunctions not ready after $READY_TIMEOUT_MS ms: ${lastError ?: unmet}", lastError)
-    }
-
-    private val functionName: AppFunctionName
-        get() = AppFunctionName(context.packageName, FUNCTION_ID)
-
     @OptIn(ExperimentalAppFunctionsApi::class)
     @Test
     fun testClearChatHistory_pendingAction_successAndReplayBlocked() =
@@ -1065,11 +1017,4 @@ class AppFunctionInstrumentationTest {
             val round2Error = assertIs<ExecuteAppFunctionResponse.Error>(round2Response)
             assertIs<AppFunctionInvalidArgumentException>(round2Error.error)
         }
-
-    private companion object {
-        const val FUNCTION_ID = ChatAppFunctionService.FUNCTION_ID_SEARCH_CONTACTS
-        const val READY_TIMEOUT_MS = 60_000L
-        const val OBSERVER_PROBE_MS = 500L
-        const val POLL_INTERVAL_MS = 200L
-    }
 }
